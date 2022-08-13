@@ -1,0 +1,44 @@
+{
+    "name": "pc-nrfconnect-dui",
+    "version": "0.0.1",
+    "description": "DataDisc User Interface",
+    "displayName": "DUI",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/theIdeaMen/dui.git"
+    },
+    "author": "Griffin Adams",
+    "license": "SEE LICENSE IN LICENSE",
+    "engines": {
+        "nrfconnect": "^3.11.1"
+    },
+    "main": "dist/bundle.js",
+    "files": [
+        "dist/",
+        "resources/icon.png",
+        "LICENSE"
+    ],
+    "scripts": {
+        "dev": "webpack watch --mode development",
+        "webpack": "webpack build --mode development",
+        "build": "webpack build",
+        "test": "jest",
+        "check": "run-p --silent --continue-on-error --print-label check:*",
+        "check:lint": "eslint --color .",
+        "check:types": "check-for-typescript tsc --noEmit --pretty",
+        "check:license": "nrfconnect-license check",
+        "nordic-publish": "nordic-publish"
+    },
+    "devDependencies": {
+        "electron-store": "8.0.1",
+        "pc-nrfconnect-shared": "https://github.com/NordicSemiconductor/pc-nrfconnect-shared#v6.0.5",
+        "react": "16.13.1",
+        "react-dom": "16.13.1",
+        "react-redux": "7.2.0"
+    },
+    "dependencies": {},
+    "eslintConfig": {
+        "extends": "./node_modules/pc-nrfconnect-shared/config/eslintrc"
+    },
+    "prettier": "./node_modules/pc-nrfconnect-shared/config/prettier.config.js"
+}
