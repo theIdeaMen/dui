@@ -1,4 +1,9 @@
 /node_modules
 /dist
-/jest.json
-/pc-nrfconnect-boilerplate-*.tgz
+/dev-dist
+# Native projects, once added with `npx cap add android|ios`, are committed;
+# their build output is not.
+/android/app/build
+/ios/App/Pods
+*.log
+.DS_Store
