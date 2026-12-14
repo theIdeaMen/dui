@@ -2,3 +2,5 @@
 * text=auto
 *.ddl binary
 *.png binary
+*.bin binary
+*.zip binary

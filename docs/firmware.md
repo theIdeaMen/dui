@@ -1,43 +1,80 @@
-# Firmware changes for Bluetooth log download
+# What DUI needs from the DataDisc firmware
 
-DUI downloads logs over Bluetooth with mcumgr's file-system group (fs_mgmt),
-over the SMP service the DataDisc firmware already advertises for firmware
-updates. The firmware does not enable fs_mgmt yet. Until it does, DUI shows
-"This disc's firmware cannot send logs over Bluetooth yet" (mcumgr answers
-`rc 8`, not supported).
+Written against the DataDisc firmware on its `ncs-v3.4.3-port` branch
+(nRF Connect SDK v3.4.3, Zephyr 4.4). Its README is the source of truth for
+how the disc behaves; this page lists what DUI relies on and what is still
+missing.
 
-## What to add to `prj.conf`
+## What DUI relies on
 
-The firmware is on an nRF Connect SDK release from 2022, which still uses the
-older mcumgr option names. Check them against the SDK version in use:
+**Bluetooth (mcumgr SMP)**
 
-```
-# File download over SMP (mcumgr fs_mgmt)
-CONFIG_MCUMGR_CMD_FS_MGMT=y
-# Bytes of file data per response. Larger is faster; it must fit the buffer below.
-CONFIG_FS_MGMT_DL_CHUNK_SIZE=384
-CONFIG_MCUMGR_BUF_SIZE=512
-```
+- The standard SMP service `8d53dc1d-1db7-4cd3-868b-8a527460aa84`,
+  characteristic `da2e7828-fbce-4e01-ae9e-261174997c48`, on an authenticated,
+  bonded link (`CONFIG_MCUMGR_TRANSPORT_BT_PERM_RW_AUTHEN`). The system pairs
+  with the passkey from `PAIRING.TXT` the first time DUI uses it; the battery
+  level is read without pairing.
+- Request reassembly (`CONFIG_MCUMGR_TRANSPORT_BT_REASSEMBLY`) and MCUmgr
+  Parameters (`CONFIG_MCUMGR_GRP_OS_MCUMGR_PARAMS`): DUI sizes upload chunks
+  from the reported buffer (2475 bytes) and splits each request over packets
+  that fit the link.
+- OS echo (on by default with `CONFIG_MCUMGR_GRP_OS`): in a browser, DUI sends
+  one long echo to learn the packet size, because Web Bluetooth does not report
+  the MTU. Without echo, it falls back to 20-byte packets, which works but is
+  slow.
+- Image list, upload, test and OS reset, then the app confirming itself at
+  boot (`boot_write_img_confirmed()` in `main()`). DUI reads the image list
+  after the restart and reports "updated" only when the new image is running
+  and confirmed.
 
-On newer SDKs (Zephyr 3.2 and later) the options are named
-`CONFIG_MCUMGR_GRP_FS`, `CONFIG_MCUMGR_GRP_FS_DL_CHUNK_SIZE` and
-`CONFIG_MCUMGR_TRANSPORT_NETBUF_SIZE` instead, and the BLE transport needs
-`CONFIG_MCUMGR_TRANSPORT_BT`.
+**USB (MCUboot USB DFU)**
 
-## Things to decide in the firmware
+- "DataDisc Updater", `2FE3:0101`, in both runtime and DFU mode, for 5
+  seconds after each reset; staying there when there is no app
+  (`CONFIG_BOOT_USB_DFU_NO_APPLICATION`); restarting after a download
+  (`CONFIG_USB_DFU_REBOOT`); the image going to alternate setting 1.
+- A USB serial number on the updater. Chrome only remembers the user's
+  permission for a device with a serial number. Without one, DUI would lose the
+  updater when it switches to DFU mode. Check this on a real disc.
 
-- **Paths.** DUI asks for `/NAND:/latest.ddl` and `/NAND:/oldest.ddl`, which is
-  where `mount_app_fs()` mounts the FAT volume and `spi_flash_thread()` writes.
-  If that changes, update `LOG_FILES` in `src/lib/device/ble.ts`.
-- **Do not serve a file while it is being written.** Reject downloads (or make
-  them wait) while `datadisc_state` is `LOG`. Likewise, the FAT volume should not
-  be changed by the firmware while a computer has it mounted over USB.
-- **Security.** fs_mgmt can also upload (write) files. Consider restricting it
-  to reads, and turning on `CONFIG_MCUMGR_SMP_BT_AUTHEN` with pairing before
-  release, since any nearby phone can connect today.
-- **Speed.** A 15-second log is a few hundred KB. Throughput is roughly one
-  chunk per connection interval, so a larger chunk size, a short connection
-  interval and 2M PHY all help.
-- **Later: listing logs.** Once the disc keeps more than two logs, the firmware
-  needs a way to list them, for example an mcumgr shell command or a small
-  index file DUI downloads first.
+**Both**
+
+- The app slot at `0x14000` and images signed with `--rom-fixed 0x14000`: DUI
+  refuses any image whose header load address is not `0x14000`, by the same
+  rule as `sysbuild/mcuboot_hooks/`. That is how it refuses the network core
+  image.
+
+## Still missing
+
+1. **Refuse uploads while logging.** Over Bluetooth, DUI cannot tell that the
+   disc is logging, and the firmware accepts an upload anyway, which competes
+   with logging for flash and CPU time. Reject image uploads (and log
+   downloads) while `datadisc_state == LOG` with `MGMT_ERR_EBUSY` (rc 10).
+   One way is an upload check hook (`CONFIG_MCUMGR_GRP_IMG_UPLOAD_CHECK_HOOK`
+   with `CONFIG_MCUMGR_MGMT_NOTIFICATION_HOOKS`). DUI already shows rc 10 as
+   "The disc is busy, probably logging".
+
+2. **Log download over Bluetooth.** DUI downloads `/NAND:/latest.ddl` and
+   `/NAND:/oldest.ddl` with mcumgr's file-system group, which is not enabled.
+   On Zephyr 4.x:
+
+   ```
+   CONFIG_MCUMGR_GRP_FS=y
+   # Bigger chunks are faster; they must fit CONFIG_MCUMGR_TRANSPORT_NETBUF_SIZE.
+   CONFIG_MCUMGR_GRP_FS_DL_CHUNK_SIZE=2048
+   ```
+
+   Check the option names in the SDK. Make it read-only if the SDK allows,
+   with a file access hook (`CONFIG_MCUMGR_GRP_FS_FILE_ACCESS_HOOK`), which can
+   also refuse downloads while logging.
+
+## Nice to have
+
+- **No Zadig on Windows.** If MCUboot's USB updater served Microsoft OS 2.0
+  descriptors naming WinUSB, Windows would install the driver by itself.
+  MCUboot uses Zephyr's older USB stack, so check how much work that is.
+- **Finding the disc from a browser on Windows.** A paired Windows PC
+  reconnects to the disc by itself, and then the disc stops advertising, so
+  Chrome's device list cannot find it. Advertising while one connection is
+  open (`CONFIG_BT_MAX_CONN=2` allows a second) would avoid having to
+  disconnect it in Windows' settings first.

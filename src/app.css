@@ -9,6 +9,10 @@
     --accent-text: #ffffff;
     --error: #a1261b;
     --error-bg: #fbe9e7;
+    --warning: #7a4b00;
+    --warning-bg: #fdf1dc;
+    --success: #14613f;
+    --success-bg: #e3f4ea;
     --radius: 10px;
     --series-x: #2f6fdb;
     --series-y: #d9711c;
@@ -32,6 +36,10 @@
         --accent-text: #17202a;
         --error: #ffb4a8;
         --error-bg: #3b1d1a;
+        --warning: #f7cf8c;
+        --warning-bg: #3a2c14;
+        --success: #9be2bd;
+        --success-bg: #163326;
         --series-x: #6ea0ff;
         --series-y: #f5a25a;
         --series-z: #4fd1a0;

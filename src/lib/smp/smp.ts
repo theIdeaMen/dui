@@ -28,7 +28,8 @@ export type Op = (typeof Op)[keyof typeof Op];
 export const Group = { Os: 0, Image: 1, Fs: 8 } as const;
 
 export const FsCommand = { File: 0 } as const;
-export const OsCommand = { Echo: 0 } as const;
+export const OsCommand = { Echo: 0, Reset: 1, McumgrParams: 6 } as const;
+export const ImageCommand = { State: 0, Upload: 1 } as const;
 
 const HEADER_SIZE = 8;
 
@@ -170,7 +171,13 @@ export class SmpClient {
     }
 
     /** Send one request and wait for its response. Throws SmpError on an error result. */
-    async request(op: Op, group: number, id: number, body: object = {}): Promise<Record<string, unknown>> {
+    async request(
+        op: Op,
+        group: number,
+        id: number,
+        body: object = {},
+        { timeoutMs = this.timeoutMs }: { timeoutMs?: number } = {},
+    ): Promise<Record<string, unknown>> {
         const seq = this.seq;
         this.seq = (this.seq + 1) & 0xff;
 
@@ -178,7 +185,7 @@ export class SmpClient {
             const timer = setTimeout(() => {
                 this.pending.delete(seq);
                 reject(new SmpError(`no response from the device (group ${group}, command ${id})`));
-            }, this.timeoutMs);
+            }, timeoutMs);
             this.pending.set(seq, { resolve, reject, timer, group, id });
         });
 
