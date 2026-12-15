@@ -28,6 +28,14 @@ Bluetooth (Web Bluetooth) and USB (WebUSB) work in Chrome and Edge, on
 computers and Android, from `localhost` or an HTTPS site. Safari and Firefox
 support neither; there, open a log file instead.
 
+### Hosting on GitHub Pages
+
+`.github/workflows/pages.yml` builds `main` and publishes it to
+<https://theideamen.github.io/dui/> on every push. In the repository's
+Settings → Pages, set "Source" to "GitHub Actions" once. Pages serves HTTPS,
+so Bluetooth works there, including on Android phones, and the app can be
+installed from the browser.
+
 ### Trying it without a DataDisc
 
 With the development server running, open
