@@ -12,7 +12,7 @@
 import { Capacitor } from '@capacitor/core';
 import { BleClient, type BleDevice, numberToUUID } from '@capacitor-community/bluetooth-le';
 
-import { SMP_CHARACTERISTIC, SMP_SERVICE, SmpClient, type SmpTransport } from '../smp/smp';
+import { type DownloadOptions, SMP_CHARACTERISTIC, SMP_SERVICE, SmpClient, type SmpTransport } from '../smp/smp';
 
 const BATTERY_SERVICE = numberToUUID(0x180f);
 const BATTERY_LEVEL = numberToUUID(0x2a19);
@@ -69,14 +69,13 @@ export class DataDiscConnection {
         return this.device.name ?? 'DataDisc';
     }
 
-    /** Ask the user to pick a DataDisc, then connect to it. */
-    static async connect(onDisconnect: () => void): Promise<DataDiscConnection> {
+    /** Ask the user to pick a DataDisc. Call it straight from a click. */
+    static async choose(): Promise<BleDevice> {
         await init();
-        const device = await BleClient.requestDevice({
+        return BleClient.requestDevice({
             services: [SMP_SERVICE],
             optionalServices: [BATTERY_SERVICE],
         });
-        return DataDiscConnection.open(device, onDisconnect);
     }
 
     /** Connect to a disc picked before, for example after it restarted. */
@@ -122,8 +121,8 @@ export class DataDiscConnection {
         }
     }
 
-    downloadLog(path: string, onProgress?: Parameters<SmpClient['downloadFile']>[1], signal?: AbortSignal) {
-        return this.smp.downloadFile(path, onProgress, signal);
+    downloadLog(path: string, opts?: DownloadOptions) {
+        return this.smp.downloadFile(path, opts);
     }
 
     /**

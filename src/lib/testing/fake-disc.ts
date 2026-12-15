@@ -27,6 +27,12 @@ export interface FakeDiscOptions {
     /** Answer image uploads with this rc, e.g. 10 (busy). */
     uploadRc?: number;
     files?: Record<string, Uint8Array>;
+    /** Bytes of file per download answer (the DataDisc sends 2048). */
+    fileChunk?: number;
+    /** Answer a download request with "busy" (rc 10) when this returns true. */
+    fileBusy?: (off: number) => boolean;
+    /** Delay before each answer, to mimic a slow link. */
+    replyDelayMs?: number;
     /** Works out an image's hash from its bytes, as the device reads its TLV. */
     hashOf: (bytes: Uint8Array) => Promise<Uint8Array>;
     versionOf: (bytes: Uint8Array) => string;
@@ -66,7 +72,7 @@ export class FakeDisc {
         const listener = this.listener;
         setTimeout(() => {
             for (let pos = 0; pos < out.length; pos += size) listener?.(out.slice(pos, pos + size));
-        }, 0);
+        }, this.opts.replyDelayMs ?? 0);
     }
 
     private async handle(frame: Uint8Array): Promise<void> {
@@ -127,10 +133,11 @@ export class FakeDisc {
         }
 
         if (h.group === Group.Fs && h.id === 0 && h.op === Op.Read) {
-            const file = this.opts.files?.[body.name as string];
-            if (!file) return rc(5);
             const off = body.off as number;
-            const data = file.subarray(off, off + 100);
+            if (this.opts.fileBusy?.(off)) return rc(10);
+            const file = this.opts.files?.[(body.name as string).toLowerCase()];
+            if (!file) return rc(5);
+            const data = file.subarray(off, off + (this.opts.fileChunk ?? 100));
             return this.reply(frame, off === 0 ? { off, data, len: file.length } : { off, data });
         }
 

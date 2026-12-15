@@ -20,6 +20,11 @@ export interface MockOptions {
     afterReset?: 'confirm' | 'no-confirm' | 'refuse';
     /** Bluetooth: seconds the disc is away while it restarts. */
     restartSeconds?: number;
+    /** Bluetooth: a log starts when a download reaches this many bytes, and runs for logSeconds. */
+    logStartsAt?: number;
+    logSeconds?: number;
+    /** Bluetooth: download speed in KB/s (the DataDisc manages about 7). */
+    downloadKBps?: number;
     /** USB: the updater cannot be opened (no WinUSB driver). */
     usbAccessDenied?: boolean;
     /** USB: MCUboot refuses whatever is downloaded. */
@@ -34,6 +39,12 @@ const lower = (u: string) => u.toLowerCase();
 export async function install(opts: MockOptions = {}) {
     const old = await readFirmwareFile('old', new Uint8Array(await (await fetch('/src/lib/firmware/__fixtures__/app-protected-tlv.bin')).arrayBuffer()));
     const log: string[] = [];
+    // Logs on the disc: the sample throw, and a copy whose end is damaged
+    const sample = new Uint8Array(await (await fetch('/sample-throw.ddl')).arrayBuffer());
+    const damaged = new Uint8Array(sample.length - 4 + 50);
+    damaged.set(sample.subarray(0, sample.length - 4));
+    damaged.fill(0xff, sample.length - 4);
+    let loggingUntil = 0;
     (window as unknown as { __mockLog: string[] }).__mockLog = log;
 
     // ---------------- Bluetooth ----------------
@@ -44,6 +55,16 @@ export async function install(opts: MockOptions = {}) {
         {
             bufSize: 2475,
             packetSize: 244,
+            files: { '/nand:/latest.ddl': sample, '/nand:/oldest.ddl': damaged },
+            fileChunk: 2048,
+            replyDelayMs: Math.round(2048 / ((opts.downloadKBps ?? 7) * 1024) * 1000),
+            fileBusy: off => {
+                if (opts.logStartsAt !== undefined && off >= opts.logStartsAt && loggingUntil === 0) {
+                    loggingUntil = Date.now() + (opts.logSeconds ?? 5) * 1000;
+                    log.push('log started');
+                }
+                return Date.now() < loggingUntil;
+            },
             afterReset: opts.afterReset ?? 'confirm',
             hashOf: async b => (await readFirmwareFile('x', b)).hash,
             versionOf: b => {

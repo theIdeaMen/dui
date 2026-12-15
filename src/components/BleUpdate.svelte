@@ -64,7 +64,6 @@
                     prepareUpload: async () => void (await disc.connection?.measurePacketSize()),
                     reconnect: async () => {
                         await waitForDisconnect(20_000);
-                        await sleep(3000);
                         await reconnectDisc(180_000);
                     },
                     sleep,

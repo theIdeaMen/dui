@@ -19,7 +19,16 @@ let lastDevice: DataDiscConnection['device'] | null = null;
 /** While true, a disconnect is part of the plan (the disc restarting) and not reported. */
 let expectingDisconnect = false;
 
+/**
+ * Connecting again within about 3 s of a disconnect times out half the time
+ * (seen with the DataDisc firmware; cause unknown), so DUI waits this long.
+ */
+const RECONNECT_DELAY_MS = 4000;
+let lastDisconnect = 0;
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+
 function onDisconnect() {
+    lastDisconnect = Date.now();
     disc.connection = null;
     disc.battery = null;
     if (!expectingDisconnect) disc.message = 'The disc disconnected.';
@@ -35,7 +44,17 @@ export async function connectDisc(): Promise<void> {
     disc.connecting = true;
     disc.message = null;
     try {
-        await adopt(await DataDiscConnection.connect(onDisconnect));
+        const device = await DataDiscConnection.choose();
+        const wait = lastDisconnect + RECONNECT_DELAY_MS - Date.now();
+        if (wait > 0) await sleep(wait);
+        let connection;
+        try {
+            connection = await DataDiscConnection.open(device, onDisconnect);
+        } catch {
+            await sleep(3000); // one retry: the first attempt sometimes times out
+            connection = await DataDiscConnection.open(device, onDisconnect);
+        }
+        await adopt(connection);
     } catch (err) {
         const text = (err as Error).message ?? String(err);
         // Closing the browser's device list is not an error worth showing,
@@ -52,6 +71,7 @@ export async function disconnectDisc(): Promise<void> {
     const c = disc.connection;
     disc.connection = null;
     disc.battery = null;
+    lastDisconnect = Date.now();
     await c?.disconnect().catch(() => {});
 }
 
@@ -75,6 +95,8 @@ export async function reconnectDisc(timeoutMs: number, signal?: AbortSignal): Pr
     if (!device) throw new Error('No disc to reconnect to.');
     const deadline = Date.now() + timeoutMs;
     let lastError: unknown;
+    const wait = lastDisconnect + RECONNECT_DELAY_MS - Date.now();
+    if (wait > 0) await sleep(wait);
     while (Date.now() < deadline) {
         signal?.throwIfAborted();
         try {
@@ -83,7 +105,7 @@ export async function reconnectDisc(timeoutMs: number, signal?: AbortSignal): Pr
             return c;
         } catch (err) {
             lastError = err;
-            await new Promise(r => setTimeout(r, 3000));
+            await sleep(3000);
         }
     }
     throw new Error(`The disc did not come back after restarting: ${(lastError as Error)?.message ?? 'timed out'}`);

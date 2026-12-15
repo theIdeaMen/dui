@@ -132,3 +132,9 @@ describe('the sample throw', () => {
         expect(toCsv(log.records)).toBe(csv);
     });
 });
+
+describe('errors for damaged files', () => {
+    it('says an empty file is empty', () => {
+        expect(() => parse(new Uint8Array(0))).toThrow(/empty/);
+    });
+});

@@ -79,8 +79,9 @@ function matchesAt(data: Uint8Array, pos: number, text: string): boolean {
 
 /** Parse the raw contents of a .ddl file. */
 export function parse(data: Uint8Array): DdlLog {
+    if (data.length === 0) throw new DdlError('the file is empty: the log has no data');
     if (!matchesAt(data, 0, HEADER)) {
-        throw new DdlError('missing "DDL" header; not a DataDisc log?');
+        throw new DdlError('it does not start with the "DDL" header, so it is damaged or not a DataDisc log');
     }
 
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);

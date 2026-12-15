@@ -88,9 +88,25 @@ export class SmpError extends Error {
     constructor(
         message: string,
         readonly rc?: number,
+        /** Set for SMP v2 errors ({err: {group, rc}}), whose rc means something per group. */
+        readonly group?: number,
     ) {
         super(message);
     }
+}
+
+/** mcumgr's "busy" (MGMT_ERR_EBUSY). */
+export const RC_BUSY = 10;
+
+/** The device is busy: for logs, one is being written or closed. */
+export function isBusy(err: unknown): boolean {
+    return err instanceof SmpError && err.rc === RC_BUSY && (err.group === undefined || err.group === Group.Fs);
+}
+
+/** The file does not exist: rc 5 in SMP v1, file-system group rc 3 in SMP v2. */
+export function isNoSuchFile(err: unknown): boolean {
+    if (!(err instanceof SmpError)) return false;
+    return err.group === undefined ? err.rc === 5 : err.group === Group.Fs && err.rc === 3;
 }
 
 /** mcumgr result codes (MGMT_ERR_*). */
@@ -145,6 +161,17 @@ export interface DownloadProgress {
     received: number;
     /** Total size, once the device has reported it. */
     total: number | null;
+    /** The device is busy (writing a log); the download waits and starts over. */
+    waiting?: boolean;
+}
+
+export interface DownloadOptions {
+    onProgress?: (progress: DownloadProgress) => void;
+    signal?: AbortSignal;
+    /** Wait this long before asking again after a "busy" answer. */
+    busyRetryMs?: number;
+    /** Give up after the device has been busy this long. */
+    busyTimeoutMs?: number;
 }
 
 export class SmpClient {
@@ -214,19 +241,35 @@ export class SmpClient {
     /**
      * Download a file from the device with fs_mgmt. The device chooses the
      * chunk size, and reports the total size in its first response.
+     *
+     * "Busy" (rc 10) means the file is being written or about to change: a
+     * log started, or one is still closing. The download waits and then
+     * starts over from the beginning, because the file has changed.
      */
-    async downloadFile(
-        path: string,
-        onProgress?: (progress: DownloadProgress) => void,
-        signal?: AbortSignal,
-    ): Promise<Uint8Array> {
-        const chunks: Uint8Array[] = [];
+    async downloadFile(path: string, opts: DownloadOptions = {}): Promise<Uint8Array> {
+        const { onProgress, signal, busyRetryMs = 2000, busyTimeoutMs = 90_000 } = opts;
+        let chunks: Uint8Array[] = [];
         let received = 0;
         let total: number | null = null;
+        let busySince: number | null = null;
 
         for (;;) {
             signal?.throwIfAborted();
-            const rsp = await this.request(Op.Read, Group.Fs, FsCommand.File, { off: received, name: path });
+            let rsp: Record<string, unknown>;
+            try {
+                rsp = await this.request(Op.Read, Group.Fs, FsCommand.File, { off: received, name: path });
+            } catch (err) {
+                if (!isBusy(err)) throw err;
+                busySince ??= Date.now();
+                if (Date.now() - busySince > busyTimeoutMs) throw err;
+                chunks = [];
+                received = 0;
+                total = null;
+                onProgress?.({ received, total, waiting: true });
+                await abortableSleep(busyRetryMs, signal);
+                continue;
+            }
+            busySince = null;
 
             if (rsp.off !== received) {
                 throw new SmpError(`device sent offset ${String(rsp.off)}, expected ${received}`);
@@ -271,13 +314,25 @@ export class SmpClient {
     }
 }
 
-/** Throw for an error result, in either the SMP v1 ({rc}) or v2 ({err: {rc}}) form. */
+/** Throw for an error result, in either the SMP v1 ({rc}) or v2 ({err: {group, rc}}) form. */
 function checkResult(body: Record<string, unknown>): void {
-    let rc = body.rc;
-    const err = body.err;
-    if (rc === undefined && typeof err === 'object' && err !== null) rc = (err as { rc?: unknown }).rc;
+    const rc = body.rc;
     if (typeof rc === 'number' && rc !== 0) {
-        const text = RC_TEXT[rc] ?? `error ${rc}`;
-        throw new SmpError(`device returned "${text}" (rc ${rc})`, rc);
+        throw new SmpError(`device returned "${RC_TEXT[rc] ?? `error ${rc}`}" (rc ${rc})`, rc);
     }
+    const err = body.err as { group?: unknown; rc?: unknown } | undefined;
+    if (typeof err === 'object' && err !== null && typeof err.rc === 'number' && err.rc !== 0) {
+        const group = Number(err.group);
+        throw new SmpError(`device returned error ${err.rc} of command group ${group}`, err.rc, group);
+    }
+}
+
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, ms);
+        signal?.addEventListener('abort', () => {
+            clearTimeout(timer);
+            reject(signal.reason);
+        }, { once: true });
+    });
 }

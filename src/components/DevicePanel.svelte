@@ -1,7 +1,7 @@
 <script lang="ts">
     import { LOG_FILES, PairingError, bluetoothSupported } from '../lib/device/ble';
     import { connectDisc, disc, disconnectDisc } from '../lib/device/session.svelte';
-    import { SmpError, type DownloadProgress } from '../lib/smp/smp';
+    import { SmpError, type DownloadProgress, isBusy, isNoSuchFile } from '../lib/smp/smp';
     import { showLog } from '../lib/state.svelte';
     import PairingHelp from './PairingHelp.svelte';
 
@@ -10,15 +10,24 @@
     let progress = $state<DownloadProgress | null>(null);
     let message = $state<string | null>(null);
     let abort: AbortController | null = null;
+    /** When the current attempt started, for the speed. It starts over after "busy". */
+    let startedAt = $state(0);
+    let now = $state(Date.now());
+
+    function onProgress(p: DownloadProgress) {
+        if (p.received === 0) startedAt = Date.now();
+        now = Date.now();
+        progress = p;
+    }
 
     async function download(path: string) {
         if (!disc.connection) return;
         disc.busy = 'download';
         message = null;
-        progress = { received: 0, total: null };
+        onProgress({ received: 0, total: null });
         abort = new AbortController();
         try {
-            const bytes = await disc.connection.downloadLog(path, p => (progress = p), abort.signal);
+            const bytes = await disc.connection.downloadLog(path, { onProgress, signal: abort.signal });
             showLog(path.split('/').pop() ?? 'log.ddl', 'bluetooth', bytes);
         } catch (err) {
             message = describeError(err as Error);
@@ -32,15 +41,25 @@
     function describeError(err: Error): string {
         if (err.name === 'AbortError') return 'Download cancelled.';
         if (err instanceof PairingError) return err.message;
-        if (err instanceof SmpError && err.rc === 8) {
-            return 'This disc’s firmware cannot send logs over Bluetooth yet (mcumgr file download is not enabled).';
+        if (isNoSuchFile(err)) return 'There is no log there yet (for example, the disc was erased).';
+        if (isBusy(err)) return 'The disc kept logging for too long. Try again when the log has ended.';
+        if (err instanceof SmpError && err.group === undefined && err.rc === 8) {
+            return 'This disc’s firmware can’t send logs over Bluetooth. Firmware from the DataDisc main branch can.';
         }
-        if (err instanceof SmpError && err.rc === 5) return 'That log does not exist on the disc yet.';
-        if (err instanceof SmpError && err.rc === 10) return 'The disc is busy, probably logging. Try again when the log ends.';
+        if (err instanceof SmpError && err.rc === 11) return 'The disc refused to send that file.';
+        if (!disc.connection) return 'The download was interrupted: the disc disconnected. Move closer and try again.';
         return `Download failed: ${err.message}`;
     }
 
     const percent = $derived(progress?.total ? Math.round((100 * progress.received) / progress.total) : null);
+    /** KB/s over the current attempt, once there is enough to measure. */
+    const speed = $derived.by(() => {
+        const seconds = (now - startedAt) / 1000;
+        return progress && progress.received > 8192 && seconds > 1 ? progress.received / 1024 / seconds : null;
+    });
+    const remaining = $derived(
+        speed && progress?.total ? Math.ceil((progress.total - progress.received) / 1024 / speed) : null,
+    );
 </script>
 
 <div class="panel">
@@ -76,10 +95,19 @@
             <progress max={progress.total ?? undefined} value={progress.total ? progress.received : undefined}
             ></progress>
             <span class="muted">
-                {(progress.received / 1024).toFixed(1)} KB{percent !== null ? ` · ${percent}%` : ''}
+                {(progress.received / 1024).toFixed(0)}{progress.total ? ` of ${(progress.total / 1024).toFixed(0)}` : ''} KB
+                {#if speed}· {speed.toFixed(1)} KB/s{/if}
+                {#if remaining !== null}· about {remaining} s left{/if}
             </span>
             <button onclick={() => abort?.abort()}>Cancel</button>
         </div>
+        {#if progress.waiting}
+            <p class="muted" role="status">
+                The disc is writing a log. The download starts over from the beginning once the log has ended.
+            </p>
+        {:else if progress.received === 0}
+            <p class="muted" role="status">Logs are large: a 20-second throw takes about a minute and a half.</p>
+        {/if}
     {/if}
 
     {#if message ?? disc.message}

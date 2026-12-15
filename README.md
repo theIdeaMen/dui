@@ -71,8 +71,11 @@ top of `scripts/make_sample_ddl.py`.
 
 DUI downloads `/NAND:/latest.ddl` and `/NAND:/oldest.ddl` with mcumgr's
 file-system commands, over the SMP service the firmware uses for firmware
-updates. The firmware does not enable them yet: see
-[docs/firmware.md](docs/firmware.md).
+updates. That needs DataDisc firmware from `main` (commit `ddcbc70` or later),
+and a paired device: the system asks for the passkey from `PAIRING.TXT` the
+first time. Downloads run at about 7 KB/s, so a 20-second log takes a minute
+or more. If a log starts meanwhile, DUI waits for it to end and starts over.
+Details are in [docs/firmware.md](docs/firmware.md).
 
 ## Firmware updates
 

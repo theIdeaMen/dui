@@ -4,6 +4,7 @@
     import FirmwarePanel from './components/FirmwarePanel.svelte';
     import LogView from './components/LogView.svelte';
     import { disc } from './lib/device/session.svelte';
+    import { saveFile } from './lib/save';
     import { app } from './lib/state.svelte';
 
     let page = $state<'throws' | 'firmware'>('throws');
@@ -29,7 +30,17 @@
         </section>
 
         {#if app.error}
-            <p class="error" role="alert">{app.error}</p>
+            <div class="error" role="alert">
+                <p>{app.error}</p>
+                {#if app.failed}
+                    <p>
+                        The disc sends a log exactly as it is stored, so a damaged log arrives damaged.
+                        <button onclick={() => app.failed && saveFile(new Uint8Array(app.failed.bytes), app.failed.name)}>
+                            Save the file as downloaded
+                        </button>
+                    </p>
+                {/if}
+            </div>
         {/if}
 
         {#if app.current}
@@ -85,6 +96,12 @@
         display: grid;
         gap: 1rem;
         grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+    }
+    .error p {
+        margin: 0;
+    }
+    .error p + p {
+        margin-top: 0.5rem;
     }
     .error {
         margin: 0;

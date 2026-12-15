@@ -48,6 +48,19 @@
         <div><dt>Ended cleanly</dt><dd>{summary.complete ? 'Yes' : 'No, the log was cut off'}</dd></div>
     </dl>
 
+    {#if loaded.log.trailingBytes > 0}
+        <p class="damage" role="status">
+            The end of this log is damaged: its last {loaded.log.trailingBytes.toLocaleString()} bytes can’t be read
+            (for example, USB was plugged in while it was logging). The {summary.records.toLocaleString()} records
+            before that are shown.
+        </p>
+    {:else if !summary.complete}
+        <p class="damage" role="status">
+            This log has no end marker, so it was cut off (for example, the disc lost power). Up to about a second at
+            the end may be missing.
+        </p>
+    {/if}
+
     {#if summary.warnings.length}
         <details class="warnings">
             <summary>{summary.warnings.length} warning{summary.warnings.length > 1 ? 's' : ''}</summary>
@@ -113,5 +126,12 @@
     }
     .warnings {
         margin-top: 0.75rem;
+    }
+    .damage {
+        margin: 0.75rem 0 0;
+        padding: 0.75rem 1rem;
+        border-radius: var(--radius);
+        background: var(--warning-bg);
+        color: var(--warning);
     }
 </style>

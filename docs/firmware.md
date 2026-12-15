@@ -1,7 +1,8 @@
 # What DUI needs from the DataDisc firmware
 
-Written against the DataDisc firmware on its `ncs-v3.4.3-port` branch
-(nRF Connect SDK v3.4.3, Zephyr 4.4). Its README is the source of truth for
+Written against the DataDisc firmware on `main` as of commit `ddcbc70`
+(nRF Connect SDK v3.4.3, Zephyr 4.4), which added log download over
+Bluetooth. Its README is the source of truth for
 how the disc behaves; this page lists what DUI relies on and what is still
 missing.
 
@@ -27,6 +28,27 @@ missing.
   after the restart and reports "updated" only when the new image is running
   and confirmed.
 
+**Log download (mcumgr file system group)**
+
+- Only `/NAND:/latest.ddl` and `/NAND:/oldest.ddl` (any case); every other
+  path, upload or write gets rc 11. Answers carry 2 KB of file, and the first
+  one gives the total size (`len`).
+- A missing log (for example after an erase) is rc 5 in SMP v1, or
+  `{"err": {"group": 8, "rc": 3}}` in SMP v2. DUI sends SMP v1 frames but
+  treats both as "no log yet".
+- "Busy" (rc 10) while a log is written or the storage erased, and for up to
+  about 1.5 s after a log closes. A log that starts mid-download makes the next
+  request busy, and the file has changed by then. So on busy, DUI waits 2 s,
+  asks again, and starts over from offset 0. It gives up after 90 s of busy.
+- Speed: about 7 KB/s, so a 20-second log (0.5–0.65 MB) takes 1–1.5 minutes.
+  DUI shows progress, speed and time left, and can cancel.
+- The disc sends a log exactly as stored. A log cut off by power loss (up to
+  about 1 s missing) or damaged by plugging in USB while logging arrives that
+  way. DUI shows what it can read, says what is wrong, and can save the raw
+  file.
+- Connecting again within about 3 s of a disconnect often times out (cause not
+  investigated). DUI waits 4 s after a disconnect, and retries once.
+
 **USB (MCUboot USB DFU)**
 
 - "DataDisc Updater", `2FE3:0101`, in both runtime and DFU mode, for 5
@@ -46,27 +68,13 @@ missing.
 
 ## Still missing
 
-1. **Refuse uploads while logging.** Over Bluetooth, DUI cannot tell that the
-   disc is logging, and the firmware accepts an upload anyway, which competes
-   with logging for flash and CPU time. Reject image uploads (and log
-   downloads) while `datadisc_state == LOG` with `MGMT_ERR_EBUSY` (rc 10).
-   One way is an upload check hook (`CONFIG_MCUMGR_GRP_IMG_UPLOAD_CHECK_HOOK`
-   with `CONFIG_MCUMGR_MGMT_NOTIFICATION_HOOKS`). DUI already shows rc 10 as
-   "The disc is busy, probably logging".
-
-2. **Log download over Bluetooth.** DUI downloads `/NAND:/latest.ddl` and
-   `/NAND:/oldest.ddl` with mcumgr's file-system group, which is not enabled.
-   On Zephyr 4.x:
-
-   ```
-   CONFIG_MCUMGR_GRP_FS=y
-   # Bigger chunks are faster; they must fit CONFIG_MCUMGR_TRANSPORT_NETBUF_SIZE.
-   CONFIG_MCUMGR_GRP_FS_DL_CHUNK_SIZE=2048
-   ```
-
-   Check the option names in the SDK. Make it read-only if the SDK allows,
-   with a file access hook (`CONFIG_MCUMGR_GRP_FS_FILE_ACCESS_HOOK`), which can
-   also refuse downloads while logging.
+1. **Refuse firmware uploads while logging.** `src/log_download.c` answers
+   busy for the file system group only. Image uploads are still accepted
+   while the disc logs, which competes with logging for flash and CPU time,
+   and DUI cannot tell the disc is logging. Rejecting image uploads with
+   `MGMT_ERR_EBUSY` (rc 10) while `datadisc_state == LOG`, for example from
+   the same notification hook (`MGMT_EVT_OP_CMD_RECV` for group 1), would let
+   DUI say "The disc is busy, probably logging".
 
 ## Nice to have
 
