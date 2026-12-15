@@ -47,8 +47,9 @@ const PRECESSION_MIN_RPS = 3;
 const PRECESSION_HALF_S = 0.1;
 /** Share of the spin angle error the magnetometer corrects at each sample. */
 const GAIN_PHASE = 0.3;
-/** The path starts at the last still moment, at most this long before release. */
-const MAX_RUNUP_S = 3;
+/** The path starts at the last steady moment, at most this long before the pull. */
+const MAX_WINDUP_S = 1;
+const MIN_HELD_S = 0.1;
 /** How far from the expected landing height still counts as a fit, m. */
 const HEIGHT_SLACK_M = 0.5;
 
@@ -256,21 +257,35 @@ export function estimateFlight(summary: LogSummary, motion: Motion, opts: Flight
     }
     const iRelease = Math.round((flight.releaseS - time[0]) * GRID_HZ);
     const iLanding = Math.min(n - 1, Math.round((flight.landingS - time[0]) * GRID_HZ));
-    let iStart = iRelease;
-    while (iStart > iInit && !held[iStart] && iRelease - iStart < MAX_RUNUP_S * GRID_HZ) iStart--;
-    let fromPull = false;
-    if (!held[iStart]) {
-        // A run-up: start at the pull instead, the last moment before release
-        // that the disc felt under 2 g. The speed it had then is left out.
-        iStart = iRelease;
-        const mag = (i: number) => Math.hypot(centre.x[i], centre.y[i], centre.z[i]);
-        const limit = iRelease - GRID_HZ;
-        while (iStart > Math.max(iInit, limit) && !(mag(iStart) > 3 * G)) iStart--;
-        while (iStart > Math.max(iInit, limit) && !(mag(iStart) < 2 * G)) iStart--;
-        fromPull = true;
+    // The pull: back from its peak, in the 0.3 s before release, to the last
+    // moment the disc felt under 2 g.
+    const mag = (i: number) => Math.hypot(centre.x[i], centre.y[i], centre.z[i]);
+    const limit = Math.max(iInit, iRelease - GRID_HZ);
+    let iPull = iRelease;
+    for (let i = iRelease; i > Math.max(limit, iRelease - 0.3 * GRID_HZ); i--) if (mag(i) > mag(iPull)) iPull = i;
+    while (iPull > limit && !(mag(iPull) < 2 * G)) iPull--;
+    // Start where the disc was last held steady, if that was just before the
+    // pull. Further back, the hand was probably moving (a run-up or an x-step
+    // can look steady for a moment), so start at the pull and leave out the
+    // speed the disc had then.
+    // A moment counts only inside a steady stretch of MIN_HELD_S: in a walk the
+    // disc looks steady for a few hundredths of a second each step.
+    const heldFor = (i: number) => {
+        let a = i;
+        let b = i;
+        while (a > 0 && held[a - 1]) a--;
+        while (b < n - 1 && held[b + 1]) b++;
+        return (b - a + 1) / GRID_HZ;
+    };
+    let iStart = iPull;
+    while (iStart > iInit && !(held[iStart] && heldFor(iStart) >= MIN_HELD_S) && iPull - iStart < MAX_WINDUP_S * GRID_HZ)
+        iStart--;
+    const fromPull = !(held[iStart] && heldFor(iStart) >= MIN_HELD_S);
+    if (fromPull) {
+        iStart = iPull;
         notes.push(
-            `The disc isn’t held still in the ${MAX_RUNUP_S} s before release (a run-up?), so the path starts at ` +
-                'the pull and leaves out any speed from the run-up: speed and distance are too low.',
+            'The disc isn’t held steady just before the throw (a run-up or an x-step?), so the path starts at ' +
+                'the pull and leaves out the speed the disc already had: speed and distance are too low.',
         );
     }
 
@@ -390,6 +405,12 @@ export function estimateFlight(summary: LogSummary, motion: Motion, opts: Flight
     path.lateral = path.left[last];
     path.maxHeight = Math.max(0, ...path.up);
     path.landingHeight = path.up[last];
+    // A disc ends up off to the side by a fraction of how far it flies. Much
+    // more means the orientation went wrong somewhere (long flights add up
+    // small errors fastest).
+    if (Math.abs(path.lateral) > 0.4 * Math.abs(path.forward[last])) {
+        notes.push('This path curves further sideways than a disc can, so treat the path and tilt as unreliable.');
+    }
     out.path = path;
 
     // Bank and nose, relative to the direction of the throw, from the start of the throw to landing.
