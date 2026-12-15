@@ -1,0 +1,527 @@
+/**
+ * Tilt of the disc and its flight path, from the accelerometers and the
+ * magnetometer. The DataDisc has no gyroscope, so this is an estimate.
+ *
+ * Orientation. While the disc is still, the accelerometers give "up" and the
+ * magnetometer gives magnetic north: that fixes the orientation completely.
+ * Once it moves, the orientation is carried forward with the spin measured by
+ * the accelerometers (spin.ts) and kept in step with Earth's field as the
+ * magnetometer sees it. In flight the accelerometers feel lift and drag, not
+ * gravity, so only the magnetometer says how the disc is tilted. It fixes two
+ * of the three angles; the third, a turn about the direction of Earth's
+ * field, can't be seen by it. The accelerometers fill that in while the disc
+ * spins fast: when its axis turns (wobble, or turning over in flight), the
+ * two accelerometers feel it along z in opposite directions, once per
+ * revolution (precession() below). During the throw itself, before the disc
+ * spins, nothing measures that third angle: it is held at its last known
+ * value. Where the field is steep (dip of 60° or more, as across most of
+ * North America and Europe) that angle is mostly a change of heading, which
+ * turns the disc and its velocity together, so bank and nose are still
+ * fairly well measured.
+ *
+ * Path. The acceleration at the centre, turned into world axes with that
+ * orientation and with gravity taken off, is integrated twice from the last
+ * still moment before release (when the speed is known to be zero).
+ *
+ * World axes: x toward magnetic north (or an arbitrary level direction without
+ * a magnetometer), y to its left, z up.
+ *
+ * No browser APIs: this runs in Node tests and in a native app alike.
+ */
+import type { LogSummary, SensorSeries } from '../ddl/analysis';
+import { ACCEL_SEPARATION_M, BASELINE, G, Z_UP } from './geometry';
+import { GRID_HZ, type Motion } from './spin';
+
+export type Vec3 = [number, number, number];
+/** Unit quaternion [w, x, y, z], turning body axes into world axes. */
+type Quat = [number, number, number, number];
+
+/** How fast the orientation follows the accelerometers while still, 1/s. */
+const GAIN_REST = 10;
+/** How fast the tilt follows the magnetometer, 1/s: while still, in the throw, in flight. */
+const GAIN_MAGN = { rest: 4, moving: 30, flight: 2 };
+/** Spin needed to measure the axis turning, rev/s. */
+const PRECESSION_MIN_RPS = 3;
+/** Half the window over which the axis's turning is taken as steady, s. */
+const PRECESSION_HALF_S = 0.1;
+/** Share of the spin angle error the magnetometer corrects at each sample. */
+const GAIN_PHASE = 0.3;
+/** The path starts at the last still moment, at most this long before release. */
+const MAX_RUNUP_S = 3;
+
+export interface MagnetometerCalibration {
+    /** The board's own field (hard iron), in the magnetometer's units. */
+    offset: Vec3;
+    /** Earth's field strength, in the same units. */
+    strength: number;
+    /** Angle of the field below level, degrees, from the first still moment. */
+    dipDeg: number | null;
+}
+
+export interface FlightPath {
+    /** Grid indexes into Motion.time: release and landing. */
+    releaseIndex: number;
+    landingIndex: number;
+    /** Seconds, from release to landing. */
+    time: number[];
+    /** Metres from the release point: along the throw, to its left, up. */
+    forward: number[];
+    left: number[];
+    up: number[];
+    /** m/s. */
+    speed: number[];
+    releaseSpeed: number;
+    /** Angle of the release velocity above level, degrees. */
+    launchDeg: number;
+    /** Compass bearing of the throw from magnetic north, degrees clockwise; null without a magnetometer. */
+    headingDeg: number | null;
+    /** Horizontal distance from release to landing, metres. */
+    distance: number;
+    /** Left (+) or right (−) of the release direction at landing, metres. */
+    lateral: number;
+    /** Highest point above the release, metres. */
+    maxHeight: number;
+    /** Height at landing relative to release, metres (expect about −1). */
+    landingHeight: number;
+    /** When integration started (the last still moment), seconds. */
+    startS: number;
+}
+
+export interface ReleaseTilt {
+    /** Left side down (+) or right side down (−), seen from behind, degrees. */
+    bankDeg: number;
+    /** Front edge up (+) or down (−), degrees. */
+    noseDeg: number;
+    /** Hyzer when the edge the spin carries forward is down. Null if the spin direction is unknown. */
+    kind: 'hyzer' | 'anhyzer' | 'flat' | null;
+}
+
+export interface TiltAndPath {
+    /** The disc's top side in world axes, per grid sample; NaN where unknown. */
+    normal: { x: number[]; y: number[]; z: number[] };
+    /** Angle between the disc and level, degrees; NaN where unknown. */
+    tiltDeg: number[];
+    /** Relative to the direction of the throw (see ReleaseTilt), during the throw only; NaN elsewhere. */
+    bankDeg: number[];
+    noseDeg: number[];
+    /** Where the tilt in flight comes from: the magnetometer, or only known while still. */
+    tiltFrom: 'magnetometer' | 'rest' | null;
+    release: ReleaseTilt | null;
+    path: FlightPath | null;
+    magnetometer: MagnetometerCalibration | null;
+    notes: string[];
+}
+
+export function estimateFlight(summary: LogSummary, motion: Motion): TiltAndPath {
+    const { time, centre, rest, flight } = motion;
+    const n = time.length;
+    const notes: string[] = [];
+    const nan = () => new Array<number>(n).fill(NaN);
+    const out: TiltAndPath = {
+        normal: { x: nan(), y: nan(), z: nan() },
+        tiltDeg: nan(),
+        bankDeg: nan(),
+        noseDeg: nan(),
+        tiltFrom: null,
+        release: null,
+        path: null,
+        magnetometer: null,
+        notes,
+    };
+
+    const magn = summary.sensors.find(s => s.name === 'magn');
+    let cal = magn ? calibrateMagnetometer(magn) : null;
+    if (!magn) notes.push('There is no magnetometer in this log, so the tilt in flight can’t be measured.');
+    else if (!cal)
+        notes.push(
+            'The magnetometer can’t be calibrated from this log: turn the disc over in your hand before or ' +
+                'after the throw so it sees Earth’s field from all sides. Without it the tilt in flight isn’t measured.',
+        );
+    if (cal && flight && motion.direction === 0) {
+        notes.push('The direction of spin isn’t known, so the magnetometer can’t follow the disc in flight.');
+        cal = null;
+    }
+
+    const iInit = rest.findIndex((r, i) => r && Number.isFinite(centre.x[i]));
+    if (iInit < 0) {
+        notes.push('The disc is never still in this log, so its tilt and path can’t be worked out.');
+        return out;
+    }
+
+    // Starting orientation, from "up" and (if calibrated) magnetic north.
+    const up0 = norm([centre.x[iInit], centre.y[iInit], centre.z[iInit]]);
+    let field: Vec3 | null = null;
+    let north0: Vec3;
+    let mi = 0; // next magnetometer sample
+    const mt = magn?.time ?? [];
+    if (cal && magn) {
+        const k = nearest(mt, time[iInit]);
+        const b = sub([magn.x[k], magn.y[k], magn.z[k]], cal.offset);
+        const h = sub(b, scale(up0, dot(b, up0)));
+        north0 = norm(h);
+        field = [Math.hypot(...h), 0, dot(b, up0)];
+        cal.dipDeg = (Math.atan2(-field[2], field[0]) * 180) / Math.PI;
+        while (mi < mt.length && mt[mi] < time[iInit]) mi++;
+    } else {
+        const x: Vec3 = [1, 0, 0];
+        north0 = norm(sub(x, scale(up0, dot(x, up0))));
+    }
+    let q = fromAxes(north0, cross(up0, north0), up0);
+    out.tiltFrom = cal ? 'magnetometer' : 'rest';
+    out.magnetometer = cal;
+
+    const inFlight = (i: number) => !!flight && time[i] >= flight.releaseS && time[i] <= flight.landingS + 0.1;
+    const turning = precession(motion);
+    // Acceleration at the centre in world axes, gravity removed.
+    const acc = { x: nan(), y: nan(), z: nan() };
+    const dt = 1 / GRID_HZ;
+    let lastMagT = -Infinity;
+
+    for (let i = iInit; i < n; i++) {
+        const fb: Vec3 = [centre.x[i], centre.y[i], centre.z[i]];
+        const fOk = fb.every(Number.isFinite);
+        const wz = Number.isFinite(motion.rps[i]) ? 2 * Math.PI * motion.rps[i] : 0;
+
+        // While still, "up" is what the accelerometers read.
+        if (rest[i] && fOk && !inFlight(i)) {
+            const e = cross(norm(fb), rotateInv(q, [0, 0, 1]));
+            q = turnBody(q, scale(e, GAIN_REST * dt));
+        }
+
+        // Magnetometer samples up to the next grid point.
+        while (cal && field && magn && mi < mt.length && mt[mi] < time[i] + dt) {
+            const tm = mt[mi];
+            const bm = sub([magn.x[mi], magn.y[mi], magn.z[mi]], cal.offset);
+            mi++;
+            if (!bm.every(Number.isFinite) || tm < time[i]) continue;
+            const ahead = wz * (tm - time[i]);
+            const expect = () => rotZ(rotateInv(q, field!), -ahead);
+
+            // Spin angle: turn about the board's z until the field lines up across the board.
+            const be = expect();
+            if (Math.hypot(bm[0], bm[1]) > 0.1 * cal.strength && Math.hypot(be[0], be[1]) > 0.1 * cal.strength) {
+                const d = wrap(Math.atan2(bm[1], bm[0]) - Math.atan2(be[1], be[0]));
+                q = turnBody(q, [0, 0, -GAIN_PHASE * d]);
+            }
+            // Tilt: turn about the board's x and y toward the measured field.
+            const e = cross(norm(bm), norm(expect()));
+            const step = Math.min(0.05, tm - lastMagT);
+            lastMagT = tm;
+            const gain = inFlight(i) ? GAIN_MAGN.flight : rest[i] ? GAIN_MAGN.rest : GAIN_MAGN.moving;
+            if (Number.isFinite(step)) q = turnBody(q, [gain * step * e[0], gain * step * e[1], 0]);
+        }
+
+        const nz = rotate(q, [0, 0, Z_UP]);
+        if (cal || rest[i]) {
+            out.normal.x[i] = nz[0];
+            out.normal.y[i] = nz[1];
+            out.normal.z[i] = nz[2];
+            out.tiltDeg[i] = (Math.acos(Math.min(1, Math.abs(nz[2]))) * 180) / Math.PI;
+        }
+        if (fOk) {
+            const fw = rotate(q, fb);
+            acc.x[i] = fw[0];
+            acc.y[i] = fw[1];
+            acc.z[i] = fw[2] - G;
+        }
+
+        const wx = Number.isFinite(turning.x[i]) ? turning.x[i] : 0;
+        const wy = Number.isFinite(turning.y[i]) ? turning.y[i] : 0;
+        q = turnBody(q, [wx * dt, wy * dt, wz * dt]);
+    }
+
+    if (!flight) return out;
+    const iRelease = Math.round((flight.releaseS - time[0]) * GRID_HZ);
+    const iLanding = Math.min(n - 1, Math.round((flight.landingS - time[0]) * GRID_HZ));
+    let iStart = iRelease;
+    while (iStart > iInit && !rest[iStart] && iRelease - iStart < MAX_RUNUP_S * GRID_HZ) iStart--;
+    if (!rest[iStart]) {
+        notes.push(
+            `The disc isn’t still in the ${MAX_RUNUP_S} s before release, so its speed at release isn’t known ` +
+                'and the flight path isn’t worked out.',
+        );
+        return out;
+    }
+
+    // Integrate from rest.
+    const v: Vec3 = [0, 0, 0];
+    const p: Vec3 = [0, 0, 0];
+    const vs: Vec3[] = [];
+    const ps: Vec3[] = [];
+    let a: Vec3 = [0, 0, 0];
+    for (let i = iStart; i <= iLanding; i++) {
+        if (Number.isFinite(acc.x[i])) a = [acc.x[i], acc.y[i], acc.z[i]];
+        for (let k = 0; k < 3; k++) {
+            v[k] += a[k] * dt;
+            p[k] += v[k] * dt;
+        }
+        if (i >= iRelease) {
+            vs.push([...v]);
+            ps.push([...p]);
+        }
+    }
+    const v0 = vs[0];
+    const horizontal = Math.hypot(v0[0], v0[1]);
+    if (horizontal < 1) {
+        notes.push('The disc hardly moves forward at release, so the flight path isn’t worked out.');
+        return out;
+    }
+    const fwd: Vec3 = [v0[0] / horizontal, v0[1] / horizontal, 0];
+    const left: Vec3 = [-fwd[1], fwd[0], 0];
+    const p0 = ps[0];
+    const rel = ps.map(q => sub(q, p0));
+    const path: FlightPath = {
+        releaseIndex: iRelease,
+        landingIndex: iLanding,
+        time: vs.map((_, k) => time[iRelease + k]),
+        forward: rel.map(r => dot(r, fwd)),
+        left: rel.map(r => dot(r, left)),
+        up: rel.map(r => r[2]),
+        speed: vs.map(v => Math.hypot(...v)),
+        releaseSpeed: Math.hypot(...v0),
+        launchDeg: (Math.atan2(v0[2], horizontal) * 180) / Math.PI,
+        headingDeg: cal ? (((Math.atan2(-fwd[1], fwd[0]) * 180) / Math.PI + 360) % 360) : null,
+        distance: 0,
+        lateral: 0,
+        maxHeight: 0,
+        landingHeight: 0,
+        startS: time[iStart],
+    };
+    const last = rel.length - 1;
+    path.distance = Math.hypot(rel[last][0], rel[last][1]);
+    path.lateral = path.left[last];
+    path.maxHeight = Math.max(0, ...path.up);
+    path.landingHeight = path.up[last];
+    out.path = path;
+    if (!cal) notes.push('The path assumes the disc kept the tilt it had while still, which a throw rarely does.');
+
+    // Bank and nose, relative to the direction of the throw, from the start of the throw to landing.
+    for (let i = iStart; i <= iLanding; i++) {
+        const nv: Vec3 = [out.normal.x[i], out.normal.y[i], out.normal.z[i]];
+        if (!nv.every(Number.isFinite)) continue;
+        out.bankDeg[i] = (Math.atan2(dot(nv, left), nv[2]) * 180) / Math.PI;
+        out.noseDeg[i] = (Math.atan2(-dot(nv, fwd), nv[2]) * 180) / Math.PI;
+    }
+    if (cal) {
+        const span = Math.round(0.05 * GRID_HZ);
+        const bank = mean(out.bankDeg.slice(iRelease, iRelease + span));
+        const nose = mean(out.noseDeg.slice(iRelease, iRelease + span));
+        // Seen from above, counterclockwise spin carries the right edge forward.
+        const ccw = motion.direction * Z_UP;
+        let kind: ReleaseTilt['kind'] = null;
+        if (Math.abs(bank) < 3) kind = 'flat';
+        else if (ccw !== 0) kind = (ccw > 0 ? bank < 0 : bank > 0) ? 'hyzer' : 'anhyzer';
+        out.release = { bankDeg: bank, noseDeg: nose, kind };
+    }
+    return out;
+}
+
+/**
+ * How fast the disc's axis turns, in board axes (rad/s), from the two
+ * accelerometers along z. NaN where the disc spins too slowly, and from
+ * landing on.
+ *
+ * With the spin w along z and the axis turning at W (x and y), the sensors
+ * at r_alpha and r_beta, r = r_alpha - r_beta, feel along z
+ *
+ *     (a_alpha - a_beta)_z = |r| (w W_r - dW_t/dt)
+ *
+ * (W_r along r, W_t across it). Seen from the board, a turn that is steady
+ * in space goes round once per revolution, backward, so dW_t/dt = -w W_r:
+ * the difference is 2 |r| w W_r. Over a few revolutions r points every way,
+ * which gives both components. A constant offset (sensors not quite
+ * parallel) is fitted and dropped.
+ */
+export function precession(motion: Motion): { x: number[]; y: number[] } {
+    const n = motion.time.length;
+    const out = { x: new Array<number>(n).fill(NaN), y: new Array<number>(n).fill(NaN) };
+    const sign = motion.alphaIs === 'U12' ? 1 : motion.alphaIs === 'U10' ? -1 : 0;
+    const f = motion.flight;
+    if (!sign || !f) return out;
+    // Not across the landing, whose impact shakes the disc far more than its axis turns. The end
+    // of the throw counts: once the disc spins, the same sums measure the hand tilting it.
+    const from = Math.max(0, Math.round((f.releaseS - 0.5 - motion.time[0]) * GRID_HZ));
+    const to = Math.min(n, Math.round((f.landingS - 0.02 - motion.time[0]) * GRID_HZ));
+    const ok = (i: number) => i >= from && i < to && Math.abs(motion.rps[i]) >= PRECESSION_MIN_RPS;
+    const r: [number, number] = [sign * BASELINE[0], sign * BASELINE[1]];
+
+    // Running sums for least squares of y = W·r_s + c, in a frame that doesn't spin.
+    const keys = 9;
+    const sums = new Float64Array((n + 1) * keys);
+    for (let i = 0; i < n; i++) {
+        const base = i * keys;
+        for (let k = 0; k < keys; k++) sums[base + keys + k] = sums[base + k];
+        const w = 2 * Math.PI * motion.rps[i];
+        const d = motion.diffZ[i];
+        if (!ok(i) || !Number.isFinite(d)) continue;
+        const y = d / (2 * ACCEL_SEPARATION_M * w);
+        const psi = 2 * Math.PI * motion.turns[i];
+        const rx = r[0] * Math.cos(psi) - r[1] * Math.sin(psi);
+        const ry = r[0] * Math.sin(psi) + r[1] * Math.cos(psi);
+        const row = [rx * rx, rx * ry, ry * ry, rx, ry, 1, y * rx, y * ry, y];
+        for (let k = 0; k < keys; k++) sums[base + keys + k] += row[k];
+    }
+    const half = Math.round(PRECESSION_HALF_S * GRID_HZ);
+    for (let i = 0; i < n; i++) {
+        if (!ok(i)) continue;
+        const lo = Math.max(0, i - half) * keys;
+        const hi = Math.min(n, i + half + 1) * keys;
+        const s = (k: number) => sums[hi + k] - sums[lo + k];
+        if (s(5) < 20) continue;
+        const A = [
+            [s(0), s(1), s(3)],
+            [s(1), s(2), s(4)],
+            [s(3), s(4), s(5)],
+        ];
+        const W = solve(A, [s(6), s(7), s(8)]);
+        if (!W) continue;
+        // Back into board axes.
+        const psi = 2 * Math.PI * motion.turns[i];
+        out.x[i] = W[0] * Math.cos(psi) + W[1] * Math.sin(psi);
+        out.y[i] = -W[0] * Math.sin(psi) + W[1] * Math.cos(psi);
+    }
+    return out;
+}
+
+/**
+ * Hard-iron calibration: the sphere that fits the magnetometer's samples best.
+ * Null unless the samples cover enough directions to pin down all three
+ * offsets, and lie close to a sphere.
+ */
+export function calibrateMagnetometer(m: SensorSeries): MagnetometerCalibration | null {
+    const pts: Vec3[] = [];
+    for (let i = 0; i < m.time.length; i++) {
+        const v: Vec3 = [m.x[i], m.y[i], m.z[i]];
+        if (v.every(Number.isFinite)) pts.push(v);
+    }
+    if (pts.length < 50) return null;
+    // Solve x² + y² + z² = 2 c·v + k by least squares.
+    const A = Array.from({ length: 4 }, () => new Array<number>(4).fill(0));
+    const b = new Array<number>(4).fill(0);
+    for (const v of pts) {
+        const row = [v[0], v[1], v[2], 1];
+        const r = dot(v, v);
+        for (let i = 0; i < 4; i++) {
+            b[i] += row[i] * r;
+            for (let j = 0; j < 4; j++) A[i][j] += row[i] * row[j];
+        }
+    }
+    const s = solve(A, b);
+    if (!s) return null;
+    const offset: Vec3 = [s[0] / 2, s[1] / 2, s[2] / 2];
+    const r2 = s[3] + dot(offset, offset);
+    if (!(r2 > 0)) return null;
+    const strength = Math.sqrt(r2);
+    let err = 0;
+    const lo: Vec3 = [Infinity, Infinity, Infinity];
+    const hi: Vec3 = [-Infinity, -Infinity, -Infinity];
+    for (const v of pts) {
+        const d = sub(v, offset);
+        err += (Math.hypot(...d) - strength) ** 2;
+        for (let k = 0; k < 3; k++) {
+            lo[k] = Math.min(lo[k], d[k]);
+            hi[k] = Math.max(hi[k], d[k]);
+        }
+    }
+    const rms = Math.sqrt(err / pts.length);
+    // Each axis must see the field from both sides, or its offset is a guess.
+    const spread = Math.min(...[0, 1, 2].map(k => hi[k] - lo[k])) / strength;
+    if (rms > 0.06 * strength || spread < 0.6) return null;
+    return { offset, strength, dipDeg: null };
+}
+
+// Vectors and quaternions.
+
+const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const scale = (a: Vec3, k: number): Vec3 => [a[0] * k, a[1] * k, a[2] * k];
+const cross = (a: Vec3, b: Vec3): Vec3 => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+];
+const norm = (a: Vec3): Vec3 => scale(a, 1 / Math.hypot(...a));
+const wrap = (a: number) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
+const mean = (v: number[]) => v.reduce((s, x) => s + x, 0) / v.length;
+const rotZ = (v: Vec3, a: number): Vec3 => [
+    v[0] * Math.cos(a) - v[1] * Math.sin(a),
+    v[0] * Math.sin(a) + v[1] * Math.cos(a),
+    v[2],
+];
+
+function mulQ(a: Quat, b: Quat): Quat {
+    return [
+        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+    ];
+}
+
+/** Turn the body by a rotation vector given in body axes. */
+function turnBody(q: Quat, r: Vec3): Quat {
+    const angle = Math.hypot(...r);
+    if (angle < 1e-12) return q;
+    const s = Math.sin(angle / 2) / angle;
+    const out = mulQ(q, [Math.cos(angle / 2), r[0] * s, r[1] * s, r[2] * s]);
+    const len = Math.hypot(...out);
+    return out.map(x => x / len) as Quat;
+}
+
+/** Body to world. */
+export function rotate(q: Quat, v: Vec3): Vec3 {
+    const r = mulQ(mulQ(q, [0, ...v]), [q[0], -q[1], -q[2], -q[3]]);
+    return [r[1], r[2], r[3]];
+}
+
+/** World to body. */
+function rotateInv(q: Quat, v: Vec3): Vec3 {
+    return rotate([q[0], -q[1], -q[2], -q[3]], v);
+}
+
+/** The orientation whose world x, y and z are these body vectors. */
+function fromAxes(x: Vec3, y: Vec3, z: Vec3): Quat {
+    // Rows of the body-to-world matrix are the world axes in body axes.
+    const m = [x, y, z];
+    const tr = m[0][0] + m[1][1] + m[2][2];
+    let q: Quat;
+    if (tr > 0) {
+        const s = Math.sqrt(tr + 1) * 2;
+        q = [s / 4, (m[2][1] - m[1][2]) / s, (m[0][2] - m[2][0]) / s, (m[1][0] - m[0][1]) / s];
+    } else if (m[0][0] > m[1][1] && m[0][0] > m[2][2]) {
+        const s = Math.sqrt(1 + m[0][0] - m[1][1] - m[2][2]) * 2;
+        q = [(m[2][1] - m[1][2]) / s, s / 4, (m[0][1] + m[1][0]) / s, (m[0][2] + m[2][0]) / s];
+    } else if (m[1][1] > m[2][2]) {
+        const s = Math.sqrt(1 + m[1][1] - m[0][0] - m[2][2]) * 2;
+        q = [(m[0][2] - m[2][0]) / s, (m[0][1] + m[1][0]) / s, s / 4, (m[1][2] + m[2][1]) / s];
+    } else {
+        const s = Math.sqrt(1 + m[2][2] - m[0][0] - m[1][1]) * 2;
+        q = [(m[1][0] - m[0][1]) / s, (m[0][2] + m[2][0]) / s, (m[1][2] + m[2][1]) / s, s / 4];
+    }
+    const len = Math.hypot(...q);
+    return q.map(v => v / len) as Quat;
+}
+
+function nearest(t: number[], x: number): number {
+    let best = 0;
+    for (let i = 1; i < t.length; i++) if (Math.abs(t[i] - x) < Math.abs(t[best] - x)) best = i;
+    return best;
+}
+
+/** Gaussian elimination with partial pivoting. */
+function solve(A: number[][], b: number[]): number[] | null {
+    const n = b.length;
+    const M = A.map((row, i) => [...row, b[i]]);
+    for (let c = 0; c < n; c++) {
+        let p = c;
+        for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+        if (Math.abs(M[p][c]) < 1e-12) return null;
+        [M[c], M[p]] = [M[p], M[c]];
+        for (let r = 0; r < n; r++) {
+            if (r === c) continue;
+            const f = M[r][c] / M[c][c];
+            for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k];
+        }
+    }
+    return M.map((row, i) => row[n] / row[i]);
+}

@@ -54,6 +54,13 @@ export interface Motion {
     turns: number[];
     /** Acceleration at the disc's centre (average of the accelerometers), m/s². */
     centre: { x: number[]; y: number[]; z: number[] };
+    /** True where the disc is still (calibrated accelerometers, not spinning). */
+    rest: boolean[];
+    /**
+     * Accelerometer α minus β along z, m/s², not smoothed. A spinning disc
+     * whose axis turns (wobble, or turning over in flight) shows it here.
+     */
+    diffZ: number[];
     /** Which board position accelerometer alpha is at, if the data shows it. */
     alphaIs: 'U12' | 'U10' | null;
     /** +1 counterclockwise seen from +z, -1 clockwise, 0 unknown. */
@@ -172,7 +179,9 @@ export function analyzeMotion(summary: LogSummary): Motion | null {
         turns[i] = t;
     }
 
-    return { time, rps, turns, centre, alphaIs, direction, directionFrom, magnetometerRps, floorRps, flight, notes };
+    const diffZ = sub(a.z, b.z);
+
+    return { time, rps, turns, centre, rest, diffZ, alphaIs, direction, directionFrom, magnetometerRps, floorRps, flight, notes };
 }
 
 /** Linear interpolation of a sensor onto the grid; NaN across long gaps. */
