@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 
 import { analyze } from '../ddl/analysis';
 import { TICK_HZ, parse } from '../ddl/decode';
+import { estimateFlight } from './flight';
 import { Z_UP } from './geometry';
 import { analyzeMotion } from './spin';
 
@@ -68,5 +69,36 @@ describe('a real log of the disc handled but not thrown', () => {
         expect(m.flight).toBeNull();
         // It is knocked as logging starts, and turned in the hand at 1.2 s.
         expect(m.rps.every(v => Number.isNaN(v) || Math.abs(v) < 2)).toBe(true);
+    });
+});
+
+describe('tilt and flight path of the real right-hand backhand throw', () => {
+    // No ground truth for this throw: these bounds only say the estimate is a
+    // believable backhand, released near level, fading left at the end.
+    const summary = analyze(load('rhbh-throw-2026-12-15.ddl'));
+    const m = analyzeMotion(summary)!;
+    const est = estimateFlight(summary, m);
+
+    it('calibrates the magnetometer from the turn-over before the throw', () => {
+        expect(est.notes).toEqual([]);
+        expect(est.magnetometer!.dipDeg!).toBeGreaterThan(55);
+        expect(est.magnetometer!.dipDeg!).toBeLessThan(70);
+    });
+
+    it('releases near level and fades left (hyzer) by the landing', () => {
+        const r = est.release!;
+        expect(Math.abs(r.bankDeg)).toBeLessThan(10);
+        expect(Math.abs(r.noseDeg)).toBeLessThan(15);
+        const path = est.path!;
+        expect(est.bankDeg[path.landingIndex]).toBeGreaterThan(10); // left side down
+    });
+
+    it('gives a believable path', () => {
+        const path = est.path!;
+        expect(path.releaseSpeed).toBeGreaterThan(10);
+        expect(path.releaseSpeed).toBeLessThan(18);
+        expect(path.distance).toBeGreaterThan(10);
+        expect(path.distance).toBeLessThan(25);
+        expect(Math.abs(path.launchDeg)).toBeLessThan(15);
     });
 });
