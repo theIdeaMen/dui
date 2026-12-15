@@ -3,7 +3,8 @@
     import { GRID_HZ, type Motion } from '../lib/motion/spin';
     import Chart from './Chart.svelte';
 
-    let { motion }: { motion: Motion } = $props();
+    /** t: the playback position, in seconds, shared with the flight view. */
+    let { motion, t = $bindable(0) }: { motion: Motion; t?: number } = $props();
 
     const SPEEDS = [
         { label: '1/50', value: 1 / 50 },
@@ -17,7 +18,6 @@
     const end = $derived(motion.time[motion.time.length - 1]);
     const flight = $derived(motion.flight);
 
-    let t = $state(0);
     let playing = $state(false);
     let speed = $state(1 / 20);
 
@@ -144,7 +144,7 @@
 
     <p class="muted small">
         Slow motion is the default: at real time a disc spinning 15 times a second looks still or backwards on a
-        screen. The top view shows spin only; the disc’s tilt and flight path aren’t worked out yet.
+        screen. The top view shows spin only; tilt and flight path are below.
         {#if motion.alphaIs}Accelerometer α is at {motion.alphaIs}.{/if}
         Spin below {motion.floorRps.toFixed(1)} rev/s can’t be told apart from sensor error and shows as 0.
     </p>

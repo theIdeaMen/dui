@@ -2,8 +2,10 @@
     import { toCsv } from '../lib/ddl/decode';
     import { saveFile } from '../lib/save';
     import type { LoadedLog } from '../lib/state.svelte';
+    import { estimateFlight } from '../lib/motion/flight';
     import { analyzeMotion } from '../lib/motion/spin';
     import Chart from './Chart.svelte';
+    import FlightView from './FlightView.svelte';
     import SpinView from './SpinView.svelte';
 
     let { loaded }: { loaded: LoadedLog } = $props();
@@ -11,6 +13,9 @@
     const summary = $derived(loaded.summary);
     const base = $derived(loaded.name.replace(/\.(ddl|csv)$/i, ''));
     const motion = $derived(analyzeMotion(summary));
+    const flight = $derived(motion ? estimateFlight(summary, motion) : null);
+    /** Playback position, shared by the spin and flight views. */
+    let t = $state(0);
     const G = 9.80665;
 
     function exportCsv() {
@@ -79,7 +84,10 @@
 </section>
 
 {#if motion}
-    <SpinView {motion} />
+    <SpinView {motion} bind:t />
+    {#if flight}
+        <FlightView {motion} {flight} {t} />
+    {/if}
 {/if}
 
 {#each summary.sensors as s (s.sensorId)}

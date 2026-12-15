@@ -74,7 +74,8 @@
                     ],
                 },
             },
-            [time, ...lines.map(l => l.values)],
+            // NaN (a gap, or not known) is a break in the line.
+            [time, ...lines.map(l => l.values.map(v => (Number.isFinite(v) ? v : null)))] as uPlot.AlignedData,
             container,
         );
         plot = p;
