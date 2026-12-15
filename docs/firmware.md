@@ -68,13 +68,21 @@ missing.
 
 ## Still missing
 
-1. **Refuse firmware uploads while logging.** `src/log_download.c` answers
+1. **Refuse firmware updates while logging.** `src/log_download.c` answers
    busy for the file system group only. Image uploads are still accepted
    while the disc logs, which competes with logging for flash and CPU time,
-   and DUI cannot tell the disc is logging. Rejecting image uploads with
-   `MGMT_ERR_EBUSY` (rc 10) while `datadisc_state == LOG`, for example from
-   the same notification hook (`MGMT_EVT_OP_CMD_RECV` for group 1), would let
-   DUI say "The disc is busy, probably logging".
+   and DUI cannot tell the disc is logging. Rejecting image uploads, image
+   test and OS reset with `MGMT_ERR_EBUSY` (rc 10) while
+   `datadisc_state == LOG`, for example from the same notification hook
+   (`MGMT_EVT_OP_CMD_RECV` for groups 0 and 1), would let DUI say "The disc is
+   busy, probably logging".
+
+   DUI is ready for this. A busy upload stops the update with that message.
+   A busy image test or OS reset (the image is already on the disc) makes DUI
+   wait and ask again every 2 s for up to 90 s, so the disc restarts as soon
+   as the log ends. If the user stops waiting, or 90 s pass during the reset,
+   DUI reports the new version as marked for install: it installs at the
+   disc's next restart.
 
 ## Nice to have
 

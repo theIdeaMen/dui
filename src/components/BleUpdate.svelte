@@ -27,12 +27,14 @@
     let result = $state<BleResult | null>(null);
     let error = $state<string | null>(null);
     let restartStarted = $state(0);
+    /** The disc answers "busy" (logging) and DUI asks again every few seconds. */
+    let waiting = $state(false);
     let now = $state(Date.now());
     let abort: AbortController | null = null;
     const clock = setInterval(() => (now = Date.now()), 1000);
     onDestroy(() => clearInterval(clock));
 
-    const cancellable = $derived(step === 'checking' || step === 'uploading');
+    const cancellable = $derived(step === 'checking' || step === 'uploading' || waiting);
     const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 
     function smp() {
@@ -80,14 +82,16 @@
                         sent = s;
                         total = t;
                     },
+                    onWaiting: w => (waiting = w),
                 },
                 abort.signal,
             );
-            if (result.kind !== 'rolled-back') current = result.version;
-            else current = result.running;
+            if (result.kind === 'rolled-back') current = result.running;
+            else if (result.kind !== 'pending') current = result.version;
         } catch (err) {
             error = describe(err);
         } finally {
+            waiting = false;
             expectDisconnect(false);
             disc.busy = null;
             running = false;
@@ -145,7 +149,9 @@
                 {result?.kind === 'updated' ? 'Installed' : `Install ${formatVersion(firmware.version)} over Bluetooth`}
             </button>
             {#if !running && !current}<button onclick={readCurrent} disabled={disc.busy !== null}>Read current version</button>{/if}
-            {#if running && cancellable}<button onclick={() => abort?.abort()}>Cancel</button>{/if}
+            {#if running && cancellable}
+                <button onclick={() => abort?.abort()}>{waiting ? 'Stop waiting' : 'Cancel'}</button>
+            {/if}
         </div>
     {/if}
 
@@ -160,7 +166,18 @@
         </div>
         {#if sent === 0}<p class="muted">The disc erases flash as the image arrives, so the start is slow.</p>{/if}
     {/if}
-    {#if step === 'restarting' && !error}
+    {#if waiting}
+        <p class="warning" role="status">
+            {#if step === 'restarting'}
+                The disc is logging, so it won’t restart yet. The new firmware is ready and marked for install: DUI
+                restarts the disc as soon as the log ends. If you stop waiting, it installs at the disc’s next
+                restart instead.
+            {:else}
+                The disc is logging, so it won’t accept the new firmware for installing yet. DUI tries again as soon
+                as the log ends.
+            {/if}
+        </p>
+    {:else if step === 'restarting' && !error}
         <p class="muted" role="status">
             The disc is restarting and installing the new firmware ({Math.round((now - restartStarted) / 1000)} s). This
             takes a while; it can’t be reached meanwhile. Keep it nearby.
@@ -173,6 +190,12 @@
         <p class="warning" role="status">
             The disc started {result.version}, but the new firmware hasn’t confirmed itself, so the disc will go back
             to the old firmware at its next restart.
+        </p>
+    {:else if result?.kind === 'pending'}
+        <p class="warning" role="status">
+            {result.version} is on the disc and marked for install, but the disc hasn’t restarted yet. It installs
+            the next time the disc restarts: for example, plug in USB while the disc isn’t logging. Then connect
+            and read the current version to check.
         </p>
     {:else if result?.kind === 'rolled-back'}
         <p class="warning" role="status">

@@ -36,6 +36,8 @@ export interface FakeDiscOptions {
     /** Works out an image's hash from its bytes, as the device reads its TLV. */
     hashOf: (bytes: Uint8Array) => Promise<Uint8Array>;
     versionOf: (bytes: Uint8Array) => string;
+    /** Answer this request with "busy" (rc 10) when it returns true, as while logging. */
+    busy?: (group: number, id: number, op: number) => boolean;
     /** Called after a reset request was answered. */
     onReset?: () => void;
 }
@@ -82,6 +84,7 @@ export class FakeDisc {
         const rc = (n: number) => this.reply(frame, { rc: n });
 
         if (this.opts.bufSize && frame.length > this.opts.bufSize) return rc(7); // too large
+        if (this.opts.busy?.(h.group, h.id, h.op)) return rc(10);
 
         if (h.group === Group.Os) {
             if (h.id === OsCommand.Echo) return this.reply(frame, { r: body.d });

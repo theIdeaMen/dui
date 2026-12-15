@@ -13,8 +13,8 @@
  * The connection is passed in, so this runs against a fake disc in tests.
  */
 import { listImages, readParams, resetDevice, testImage, uploadChunkSize, uploadImage, type SlotImage } from '../smp/img';
-import type { SmpClient } from '../smp/smp';
-import { type FirmwareImage, normalizeDeviceVersion, sameBytes } from './image';
+import { type SmpClient, isBusy } from '../smp/smp';
+import { type FirmwareImage, formatVersion, normalizeDeviceVersion, sameBytes } from './image';
 
 export type BleStep = 'checking' | 'uploading' | 'installing' | 'restarting' | 'verifying';
 
@@ -24,7 +24,13 @@ export type BleResult =
     /** The new firmware is running but did not confirm itself: the next reset rolls it back. */
     | { kind: 'not-confirmed'; version: string }
     /** The disc is running the old firmware: MCUboot refused or rolled back the new one. */
-    | { kind: 'rolled-back'; running: string };
+    | { kind: 'rolled-back'; running: string }
+    /**
+     * The new firmware is marked for install, but the disc kept refusing to
+     * restart (it was logging) or the user stopped waiting. It installs at
+     * the disc's next restart.
+     */
+    | { kind: 'pending'; version: string };
 
 export class UpdateError extends Error {}
 
@@ -41,7 +47,13 @@ export interface BleUpdateDeps {
 export interface BleUpdateEvents {
     onStep?(step: BleStep): void;
     onProgress?(sent: number, total: number): void;
+    /** True while the disc answers "busy" (it is logging) and DUI waits to ask again. */
+    onWaiting?(waiting: boolean): void;
 }
+
+/** While the disc is logging it refuses installs and restarts; ask again this often, this long. */
+export const BUSY_RETRY_MS = 2000;
+export const BUSY_TIMEOUT_MS = 90_000;
 
 /** The image the disc is running now. */
 export function runningImage(images: SlotImage[]): SlotImage | undefined {
@@ -80,12 +92,19 @@ export async function bleUpdate(
     if (!sameBytes(uploaded?.hash, firmware.hash)) {
         throw new UpdateError('The image did not arrive intact in the update slot. Try again.');
     }
-    const marked = (await testImage(deps.smp(), firmware.hash)).find(i => sameBytes(i.hash, firmware.hash));
+    const images = await whileBusy(() => testImage(deps.smp(), firmware.hash), deps, events, signal);
+    const marked = images.find(i => sameBytes(i.hash, firmware.hash));
     if (!marked?.pending) throw new UpdateError('The disc did not accept the new image for installing.');
-    signal?.throwIfAborted();
 
+    // From here on the image installs at the next restart, whatever happens.
     events.onStep?.('restarting');
-    await resetDevice(deps.smp());
+    const version = formatVersion(firmware.version);
+    try {
+        await whileBusy(() => resetDevice(deps.smp()), deps, events, signal);
+    } catch (err) {
+        if ((err as Error).name === 'AbortError' || isBusy(err)) return { kind: 'pending', version };
+        throw err;
+    }
     await deps.reconnect();
 
     events.onStep?.('verifying');
@@ -97,5 +116,36 @@ export async function bleUpdate(
         if (running?.confirmed) return { kind: 'updated', version };
         if (attempt >= 10) return { kind: 'not-confirmed', version };
         await deps.sleep(2000);
+    }
+}
+
+/**
+ * Run a request, asking again while the disc answers "busy" because it is
+ * logging. Throws the busy error after BUSY_TIMEOUT_MS, and AbortError if
+ * cancelled while waiting.
+ */
+async function whileBusy<T>(
+    request: () => Promise<T>,
+    deps: BleUpdateDeps,
+    events: BleUpdateEvents,
+    signal?: AbortSignal,
+): Promise<T> {
+    for (let waited = 0; ; waited += BUSY_RETRY_MS) {
+        try {
+            const result = await request();
+            if (waited) events.onWaiting?.(false);
+            return result;
+        } catch (err) {
+            if (!isBusy(err) || waited >= BUSY_TIMEOUT_MS) {
+                if (waited) events.onWaiting?.(false);
+                throw err;
+            }
+            if (!waited) events.onWaiting?.(true);
+            await deps.sleep(BUSY_RETRY_MS);
+            if (signal?.aborted) {
+                events.onWaiting?.(false);
+                signal.throwIfAborted();
+            }
+        }
     }
 }

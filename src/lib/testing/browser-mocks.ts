@@ -23,6 +23,8 @@ export interface MockOptions {
     /** Bluetooth: a log starts when a download reaches this many bytes, and runs for logSeconds. */
     logStartsAt?: number;
     logSeconds?: number;
+    /** Bluetooth: the disc is logging for this many seconds once an update asks it to restart. */
+    loggingAtRestart?: number;
     /** Bluetooth: download speed in KB/s (the DataDisc manages about 7). */
     downloadKBps?: number;
     /** USB: the updater cannot be opened (no WinUSB driver). */
@@ -45,6 +47,7 @@ export async function install(opts: MockOptions = {}) {
     damaged.set(sample.subarray(0, sample.length - 4));
     damaged.fill(0xff, sample.length - 4);
     let loggingUntil = 0;
+    let restartRefusedUntil = 0;
     (window as unknown as { __mockLog: string[] }).__mockLog = log;
 
     // ---------------- Bluetooth ----------------
@@ -56,6 +59,11 @@ export async function install(opts: MockOptions = {}) {
             bufSize: 2475,
             packetSize: 244,
             files: { '/nand:/latest.ddl': sample, '/nand:/oldest.ddl': damaged },
+            busy: (group, id) => {
+                if (group !== 0 || id !== 1 || !opts.loggingAtRestart) return false;
+                restartRefusedUntil ||= Date.now() + opts.loggingAtRestart * 1000;
+                return Date.now() < restartRefusedUntil;
+            },
             fileChunk: 2048,
             replyDelayMs: Math.round(2048 / ((opts.downloadKBps ?? 7) * 1024) * 1000),
             fileBusy: off => {

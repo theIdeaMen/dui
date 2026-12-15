@@ -27,6 +27,7 @@ function setup(opts: Partial<FakeDiscOptions> = {}) {
     );
     let smp = new SmpClient(disc.connect());
     const steps: BleStep[] = [];
+    const waiting: boolean[] = [];
     const progress: number[] = [];
     let reconnects = 0;
     const run = (firmware: FirmwareImage = newFirmware, signal?: AbortSignal) =>
@@ -41,10 +42,10 @@ function setup(opts: Partial<FakeDiscOptions> = {}) {
                 },
                 sleep: async () => {},
             },
-            { onStep: s => steps.push(s), onProgress: sent => progress.push(sent) },
+            { onStep: s => steps.push(s), onProgress: sent => progress.push(sent), onWaiting: w => waiting.push(w) },
             signal,
         );
-    return { disc, run, steps, progress, reconnects: () => reconnects };
+    return { disc, run, steps, progress, waiting, reconnects: () => reconnects };
 }
 
 describe('bleUpdate', () => {
@@ -101,6 +102,57 @@ describe('bleUpdate', () => {
         expect(steps).not.toContain('restarting');
         expect(disc.slots[0]?.hash).toEqual(oldFirmware.hash);
         expect(disc.resets).toBe(0);
+    });
+});
+
+describe('bleUpdate while the disc is logging', () => {
+    const isReset = (g: number, id: number) => g === Group.Os && id === 1;
+    const isTest = (g: number, id: number, op: number) => g === Group.Image && id === 0 && op === Op.Write;
+
+    it('waits for a refused restart, then installs', async () => {
+        let refusals = 3;
+        const { run, waiting, disc } = setup({ busy: (g, id) => isReset(g, id) && refusals-- > 0 });
+        expect(await run()).toEqual({ kind: 'updated', version: '1.2.3+4' });
+        expect(waiting).toEqual([true, false]);
+        expect(disc.resets).toBe(1);
+    });
+
+    it('waits when marking the image for install is refused', async () => {
+        let refusals = 2;
+        const { run } = setup({ busy: (g, id, op) => isTest(g, id, op) && refusals-- > 0 });
+        expect((await run()).kind).toBe('updated');
+    });
+
+    it('reports the image as ready when the disc keeps logging', async () => {
+        const { run, disc, waiting } = setup({ busy: isReset });
+        expect(await run()).toEqual({ kind: 'pending', version: '1.2.3+4' });
+        expect(disc.slots[1]?.pending).toBe(true);
+        expect(disc.resets).toBe(0);
+        expect(waiting.at(-1)).toBe(false);
+    });
+
+    it('reports the image as ready when the user stops waiting', async () => {
+        const controller = new AbortController();
+        const { run, disc } = setup({
+            busy: (g, id) => {
+                if (isReset(g, id)) controller.abort(); // the user clicks "Stop waiting"
+                return isReset(g, id);
+            },
+        });
+        expect(await run(newFirmware, controller.signal)).toEqual({ kind: 'pending', version: '1.2.3+4' });
+        expect(disc.slots[1]?.pending).toBe(true);
+    });
+
+    it('fails, with nothing marked, when the user stops waiting to mark the image', async () => {
+        const controller = new AbortController();
+        const { run, disc } = setup({
+            busy: (g, id, op) => {
+                if (isTest(g, id, op)) controller.abort();
+                return isTest(g, id, op);
+            },
+        });
+        await expect(run(newFirmware, controller.signal)).rejects.toThrow(/abort/i);
+        expect(disc.slots[1]?.pending).toBe(false);
     });
 });
 
