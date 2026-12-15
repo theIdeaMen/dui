@@ -30,14 +30,15 @@
  */
 import type { LogSummary, SensorSeries } from '../ddl/analysis';
 import { ACCEL_SEPARATION_M, BASELINE, G, Z_UP } from './geometry';
-import { GRID_HZ, type Motion } from './spin';
+import { GRID_HZ, type Motion, smooth } from './spin';
 
 export type Vec3 = [number, number, number];
 /** Unit quaternion [w, x, y, z], turning body axes into world axes. */
 type Quat = [number, number, number, number];
 
-/** How fast the orientation follows the accelerometers while still, 1/s. */
+/** How fast the orientation follows the accelerometers while still, and while held steady, 1/s. */
 const GAIN_REST = 10;
+const GAIN_STEADY = 4;
 /** How fast the tilt follows the magnetometer, 1/s: while still, in the throw, in flight. */
 const GAIN_MAGN = { rest: 4, moving: 30, flight: 2 };
 /** Spin needed to measure the axis turning, rev/s. */
@@ -48,6 +49,8 @@ const PRECESSION_HALF_S = 0.1;
 const GAIN_PHASE = 0.3;
 /** The path starts at the last still moment, at most this long before release. */
 const MAX_RUNUP_S = 3;
+/** How far from the expected landing height still counts as a fit, m. */
+const HEIGHT_SLACK_M = 0.5;
 
 export interface MagnetometerCalibration {
     /** The board's own field (hard iron), in the magnetometer's units. */
@@ -85,6 +88,10 @@ export interface FlightPath {
     landingHeight: number;
     /** When integration started (the last still moment), seconds. */
     startS: number;
+    /** True when the path starts at the pull, leaving out a run-up. */
+    fromPull: boolean;
+    /** The turn about Earth's field that makes the disc land as expected, degrees (see estimateFlight). */
+    turnDeg: number;
 }
 
 export interface ReleaseTilt {
@@ -112,8 +119,17 @@ export interface TiltAndPath {
     notes: string[];
 }
 
-export function estimateFlight(summary: LogSummary, motion: Motion): TiltAndPath {
-    const { time, centre, rest, flight } = motion;
+export interface FlightOptions {
+    /** How far above where it lands the disc leaves the hand, metres. */
+    releaseHeightM?: number;
+    /** Which way the board faces in the disc (geometry.ts); synthetic throws are built board up. */
+    zUp?: 1 | -1;
+}
+
+export function estimateFlight(summary: LogSummary, motion: Motion, opts: FlightOptions = {}): TiltAndPath {
+    const { releaseHeightM = 1, zUp = Z_UP } = opts;
+    const { time, rest, flight } = motion;
+    const centre = toOneG(motion.centre, rest);
     const n = time.length;
     const notes: string[] = [];
     const nan = () => new Array<number>(n).fill(NaN);
@@ -142,9 +158,10 @@ export function estimateFlight(summary: LogSummary, motion: Motion): TiltAndPath
         cal = null;
     }
 
-    const iInit = rest.findIndex((r, i) => r && Number.isFinite(centre.x[i]));
+    const held = steadyMask(motion, centre);
+    const iInit = held.findIndex((r, i) => r && Number.isFinite(centre.x[i]));
     if (iInit < 0) {
-        notes.push('The disc is never still in this log, so its tilt and path can’t be worked out.');
+        notes.push('The disc is never held still in this log, so its tilt and path can’t be worked out.');
         return out;
     }
 
@@ -182,10 +199,10 @@ export function estimateFlight(summary: LogSummary, motion: Motion): TiltAndPath
         const fOk = fb.every(Number.isFinite);
         const wz = Number.isFinite(motion.rps[i]) ? 2 * Math.PI * motion.rps[i] : 0;
 
-        // While still, "up" is what the accelerometers read.
-        if (rest[i] && fOk && !inFlight(i)) {
+        // While still or held steady, "up" is what the accelerometers read.
+        if ((rest[i] || held[i]) && fOk && !inFlight(i)) {
             const e = cross(norm(fb), rotateInv(q, [0, 0, 1]));
-            q = turnBody(q, scale(e, GAIN_REST * dt));
+            q = turnBody(q, scale(e, (rest[i] ? GAIN_REST : GAIN_STEADY) * dt));
         }
 
         // Magnetometer samples up to the next grid point.
@@ -211,8 +228,8 @@ export function estimateFlight(summary: LogSummary, motion: Motion): TiltAndPath
             if (Number.isFinite(step)) q = turnBody(q, [gain * step * e[0], gain * step * e[1], 0]);
         }
 
-        const nz = rotate(q, [0, 0, Z_UP]);
-        if (cal || rest[i]) {
+        const nz = rotate(q, [0, 0, zUp]);
+        if (cal || rest[i] || held[i]) {
             out.normal.x[i] = nz[0];
             out.normal.y[i] = nz[1];
             out.normal.z[i] = nz[2];
@@ -231,33 +248,112 @@ export function estimateFlight(summary: LogSummary, motion: Motion): TiltAndPath
     }
 
     if (!flight) return out;
+    // Without the magnetometer, a spin rate a few percent off soon turns drag
+    // into a sideways push: the path would be made up.
+    if (!cal) {
+        notes.push('Without a calibrated magnetometer the flight path isn’t worked out either.');
+        return out;
+    }
     const iRelease = Math.round((flight.releaseS - time[0]) * GRID_HZ);
     const iLanding = Math.min(n - 1, Math.round((flight.landingS - time[0]) * GRID_HZ));
     let iStart = iRelease;
-    while (iStart > iInit && !rest[iStart] && iRelease - iStart < MAX_RUNUP_S * GRID_HZ) iStart--;
-    if (!rest[iStart]) {
+    while (iStart > iInit && !held[iStart] && iRelease - iStart < MAX_RUNUP_S * GRID_HZ) iStart--;
+    let fromPull = false;
+    if (!held[iStart]) {
+        // A run-up: start at the pull instead, the last moment before release
+        // that the disc felt under 2 g. The speed it had then is left out.
+        iStart = iRelease;
+        const mag = (i: number) => Math.hypot(centre.x[i], centre.y[i], centre.z[i]);
+        const limit = iRelease - GRID_HZ;
+        while (iStart > Math.max(iInit, limit) && !(mag(iStart) > 3 * G)) iStart--;
+        while (iStart > Math.max(iInit, limit) && !(mag(iStart) < 2 * G)) iStart--;
+        fromPull = true;
         notes.push(
-            `The disc isn’t still in the ${MAX_RUNUP_S} s before release, so its speed at release isn’t known ` +
-                'and the flight path isn’t worked out.',
+            `The disc isn’t held still in the ${MAX_RUNUP_S} s before release (a run-up?), so the path starts at ` +
+                'the pull and leaves out any speed from the run-up: speed and distance are too low.',
         );
-        return out;
     }
 
-    // Integrate from rest.
-    const v: Vec3 = [0, 0, 0];
-    const p: Vec3 = [0, 0, 0];
-    const vs: Vec3[] = [];
-    const ps: Vec3[] = [];
-    let a: Vec3 = [0, 0, 0];
-    for (let i = iStart; i <= iLanding; i++) {
-        if (Number.isFinite(acc.x[i])) a = [acc.x[i], acc.y[i], acc.z[i]];
-        for (let k = 0; k < 3; k++) {
-            v[k] += a[k] * dt;
-            p[k] += v[k] * dt;
+    // Integrate from rest, with the orientation turned by `turn` (see below).
+    const fly = (turn: Quat) => {
+        const v: Vec3 = [0, 0, 0];
+        const p: Vec3 = [0, 0, 0];
+        const vs: Vec3[] = [];
+        const ps: Vec3[] = [];
+        let a: Vec3 = [0, 0, 0];
+        for (let i = iStart; i <= iLanding; i++) {
+            if (Number.isFinite(acc.x[i])) {
+                const f = rotate(turn, [acc.x[i], acc.y[i], acc.z[i] + G]);
+                a = [f[0], f[1], f[2] - G];
+            }
+            for (let k = 0; k < 3; k++) {
+                v[k] += a[k] * dt;
+                p[k] += v[k] * dt;
+            }
+            if (i >= iRelease) {
+                vs.push([...v]);
+                ps.push([...p]);
+            }
         }
-        if (i >= iRelease) {
-            vs.push([...v]);
-            ps.push([...p]);
+        return { vs, ps };
+    };
+    // The magnetometer can't see a turn about Earth's field, and nothing else
+    // measures it before the disc spins: the orientation through the throw can
+    // be off by such a turn. It changes how steeply the disc leaves the hand
+    // and how much its lift holds it up, so it decides how far the disc drops.
+    // Take the smallest turn that lands the disc releaseHeightM below release.
+    let turn: Quat = [1, 0, 0, 0];
+    let turnDeg = 0;
+    if (field) {
+        const axis = norm(field);
+        const turned = (d: number) => axisAngle(axis, (d * Math.PI) / 180);
+        const miss = (d: number) => {
+            const { ps } = fly(turned(d));
+            return ps[ps.length - 1][2] - ps[0][2] + releaseHeightM;
+        };
+        // Release heights vary, so a landing within HEIGHT_SLACK_M of the
+        // expected height fits. Of each run of turns that fit, take the one
+        // closest to no turn at all.
+        const fits = Array.from({ length: 360 }, (_, k) => Math.abs(miss(k - 180)) <= HEIGHT_SLACK_M);
+        const roots: number[] = [];
+        if (fits.every(Boolean)) roots.push(0);
+        else
+            for (let k = 0; k < 360; k++) {
+                if (!fits[k] || fits[(k + 359) % 360]) continue;
+                let end = k;
+                while (fits[(end + 1) % 360]) end++;
+                const run = Array.from({ length: end - k + 1 }, (_, j) => ((k + j) % 360) - 180);
+                roots.push(run.reduce((best, d) => (Math.abs(d) < Math.abs(best) ? d : best)));
+            }
+        // Several fit (a steeper launch can make up for more tilt). Discs leave
+        // the hand near level, so take the one with the least tilt and launch angle.
+        const unlikeliness = (d: number) => {
+            const q = turned(d);
+            const nv = rotate(q, [out.normal.x[iRelease], out.normal.y[iRelease], out.normal.z[iRelease]]);
+            const v0 = fly(q).vs[0];
+            const tiltR = Math.acos(Math.min(1, Math.abs(nv[2])));
+            const launch = Math.atan2(v0[2], Math.hypot(v0[0], v0[1]));
+            return tiltR ** 2 + launch ** 2;
+        };
+        if (roots.length) {
+            turnDeg = roots.reduce((best, d) => (unlikeliness(d) < unlikeliness(best) ? d : best));
+            turn = turned(turnDeg);
+        } else {
+            notes.push(
+                `No orientation lands the disc ${releaseHeightM} m below where it left the hand, so the tilt ` +
+                    'and path are less certain than usual.',
+            );
+        }
+    }
+    const { vs, ps } = fly(turn);
+    if (turnDeg !== 0) {
+        for (let i = iStart; i < n; i++) {
+            const nv = rotate(turn, [out.normal.x[i], out.normal.y[i], out.normal.z[i]]);
+            if (!nv.every(Number.isFinite)) continue;
+            out.normal.x[i] = nv[0];
+            out.normal.y[i] = nv[1];
+            out.normal.z[i] = nv[2];
+            out.tiltDeg[i] = (Math.acos(Math.min(1, Math.abs(nv[2]))) * 180) / Math.PI;
         }
     }
     const v0 = vs[0];
@@ -286,6 +382,8 @@ export function estimateFlight(summary: LogSummary, motion: Motion): TiltAndPath
         maxHeight: 0,
         landingHeight: 0,
         startS: time[iStart],
+        fromPull,
+        turnDeg,
     };
     const last = rel.length - 1;
     path.distance = Math.hypot(rel[last][0], rel[last][1]);
@@ -293,7 +391,6 @@ export function estimateFlight(summary: LogSummary, motion: Motion): TiltAndPath
     path.maxHeight = Math.max(0, ...path.up);
     path.landingHeight = path.up[last];
     out.path = path;
-    if (!cal) notes.push('The path assumes the disc kept the tilt it had while still, which a throw rarely does.');
 
     // Bank and nose, relative to the direction of the throw, from the start of the throw to landing.
     for (let i = iStart; i <= iLanding; i++) {
@@ -307,13 +404,61 @@ export function estimateFlight(summary: LogSummary, motion: Motion): TiltAndPath
         const bank = mean(out.bankDeg.slice(iRelease, iRelease + span));
         const nose = mean(out.noseDeg.slice(iRelease, iRelease + span));
         // Seen from above, counterclockwise spin carries the right edge forward.
-        const ccw = motion.direction * Z_UP;
+        const ccw = motion.direction * zUp;
         let kind: ReleaseTilt['kind'] = null;
         if (Math.abs(bank) < 3) kind = 'flat';
         else if (ccw !== 0) kind = (ccw > 0 ? bank < 0 : bank > 0) ? 'hyzer' : 'anhyzer';
         out.release = { bankDeg: bank, noseDeg: nose, kind };
     }
     return out;
+}
+
+/**
+ * The centre's acceleration scaled to read 1 g while still. spin.ts only
+ * matches the two accelerometers; their common gain is left to here. Each
+ * reads gravity with an offset along z, so the scale is taken from the last
+ * still stretch of 0.5 s or more (the disc settled after landing, lying the
+ * way up it flew), else from every still moment.
+ */
+function toOneG(c: Motion['centre'], rest: boolean[]): Motion['centre'] {
+    const mag = (i: number) => Math.hypot(c.x[i], c.y[i], c.z[i]);
+    let pick: number[] = [];
+    for (let i = rest.length - 1, end = -1; i >= -1; i--) {
+        const still = i >= 0 && rest[i];
+        if (still && end < 0) end = i + 1;
+        if (!still && end >= 0) {
+            if (end - (i + 1) >= 0.5 * GRID_HZ) {
+                for (let k = i + 1; k < end; k++) pick.push(k);
+                break;
+            }
+            end = -1;
+        }
+    }
+    if (!pick.length) pick = rest.flatMap((r, i) => (r ? [i] : []));
+    const mags = pick.map(mag).filter(Number.isFinite).sort((p, q) => p - q);
+    if (mags.length < 0.2 * GRID_HZ) return c;
+    const k = G / mags[mags.length >> 1];
+    return { x: c.x.map(v => v * k), y: c.y.map(v => v * k), z: c.z.map(v => v * k) };
+}
+
+/**
+ * Held steady: not spinning, and the acceleration close to 1 g and barely
+ * changing over 0.1 s. Looser than Motion.rest, which needs the disc put
+ * down: a hand holding the disc before a throw is steady, not still. The
+ * speed is taken as zero there, and "up" as what the accelerometers read.
+ */
+export function steadyMask(motion: Motion, centre = motion.centre): boolean[] {
+    const { rps, rest } = motion;
+    const mag = centre.x.map((v, i) => Math.hypot(v, centre.y[i], centre.z[i]));
+    const half = Math.round(0.05 * GRID_HZ);
+    const mean = smooth(mag, half);
+    const sd = smooth(
+        mag.map((v, i) => (v - mean[i]) ** 2),
+        half,
+    ).map(Math.sqrt);
+    return mag.map(
+        (_, i) => rest[i] || (rps[i] === 0 && sd[i] < 1 && Math.abs(mean[i] - G) < 0.12 * G),
+    );
 }
 
 /**
@@ -466,6 +611,12 @@ function turnBody(q: Quat, r: Vec3): Quat {
     const out = mulQ(q, [Math.cos(angle / 2), r[0] * s, r[1] * s, r[2] * s]);
     const len = Math.hypot(...out);
     return out.map(x => x / len) as Quat;
+}
+
+/** Turn by an angle about a unit axis. */
+function axisAngle(axis: Vec3, angle: number): Quat {
+    const s = Math.sin(angle / 2);
+    return [Math.cos(angle / 2), axis[0] * s, axis[1] * s, axis[2] * s];
 }
 
 /** Body to world. */

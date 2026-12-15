@@ -180,10 +180,11 @@
 
     <p class="muted small">
         Bank and nose are measured against the direction of the throw and against level. The path is the
-        acceleration added up from the last still moment before release{#if path}{` (${(
+        acceleration added up from the last steady moment before release{#if path}{` (${(
                 motion.time[path.releaseIndex] - path.startS
-            ).toFixed(2)} s before it)`}{/if}, so small errors grow with time: expect a few metres over a long flight. Hyzer and anhyzer follow the
-        direction of spin, which isn’t confirmed on a real throw yet.
+            ).toFixed(2)} s before it)`}{/if}, so small errors grow with time: expect a few metres over a long flight. One
+        angle, a turn about Earth’s field during the reach-back, isn’t measured: it is chosen so the disc lands
+        about 1 m below where it left the hand, as level as possible at release.
     </p>
     {#each flight.notes as note}<p class="muted small">{note}</p>{/each}
 </section>
