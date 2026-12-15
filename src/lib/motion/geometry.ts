@@ -11,10 +11,14 @@
  *   U12, accelerometer: up-right   (+x, -y)
  *   U10, accelerometer: down-left  (-x, +y), opposite U12
  *   U9,  magnetometer:  up-left    (+x, +y)
- * Which of U10 and U12 is "alpha" is worked out from the data (spin.ts).
+ * Alpha is U12, as the throw of 2026-12-15 shows (spin.ts still checks each
+ * log, and falls back on this when a log has too little spin to tell).
  */
 
 export const SENSOR_RADIUS_M = 0.0156;
+
+/** Board position of accelerometer alpha (sensor id 0x1A). */
+export const ALPHA_AT: 'U12' | 'U10' = 'U12';
 
 /** Distance between the two accelerometers. */
 export const ACCEL_SEPARATION_M = 2 * SENSOR_RADIUS_M;
@@ -29,7 +33,9 @@ export const G = 9.80665;
 
 /**
  * +1 if the board's +z points up out of the top of the disc, -1 if down. The
- * first real log reads +1 g on z lying still, which fits +1 if the disc was
- * lying top up: not yet confirmed. It flips the direction of spin shown.
+ * components face the bottom of the disc, so -1: in the throw of 2026-12-15
+ * the disc reads -1 g on z in the hand and after it lands, and its right-hand
+ * backhand spin turns counterclockwise about +z, clockwise seen from above.
+ * It flips the direction of spin shown.
  */
-export const Z_UP: 1 | -1 = 1;
+export const Z_UP: 1 | -1 = -1;

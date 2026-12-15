@@ -75,6 +75,13 @@ browser APIs, so it is tested in Node and will run unchanged in a native app.
 change both decoders, then regenerate the sample and its CSV as described at the
 top of `scripts/make_sample_ddl.py`.
 
+Logs from some firmware count time in ticks of the 32768 Hz system clock
+rather than microseconds (the timestamp column is the same raw number). DUI
+tells them apart by how close together the samples are (`detectClockHz` in
+`decode.ts`) and says so in the log's warnings; `ddl_decode.py` does not yet,
+so its `time_s` for such logs is about 30 times too short. Real logs used by
+the spin tests are in `src/lib/motion/__fixtures__/`.
+
 ## Bluetooth log download
 
 DUI downloads `/NAND:/latest.ddl` and `/NAND:/oldest.ddl` with mcumgr's

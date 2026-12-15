@@ -2,7 +2,7 @@
  * Read logs exported as CSV (by DUI's "Export CSV" or tools/ddl_decode.py),
  * either one combined file or one file per sensor (`ddl_decode.py --split`).
  */
-import { type DdlLog, type DdlRecord, DdlError, SENSORS } from './decode';
+import { type DdlLog, type DdlRecord, DdlError, SENSORS, fixClock } from './decode';
 
 const HEADER = 'time_s,timestamp_us,sensor';
 
@@ -14,7 +14,7 @@ export function isCsv(text: string): boolean {
 
 /** Merge one or more exported CSV files into a log, sorted by time. */
 export function parseCsv(files: { name: string; text: string }[]): DdlLog {
-    const log: DdlLog = { records: [], complete: true, trailingBytes: 0, warnings: [] };
+    const log: DdlLog = { records: [], complete: true, trailingBytes: 0, warnings: [], clockHz: 1e6 };
     for (const { name, text } of files) {
         const lines = text.replace(/^﻿/, '').split(/\r?\n/);
         if (!lines[0].startsWith(HEADER)) {
@@ -45,7 +45,7 @@ export function parseCsv(files: { name: string; text: string }[]): DdlLog {
     }
     if (!log.records.length) throw new DdlError('the CSV has no samples');
     log.records.sort((a, b) => a.timeS - b.timeS);
-    return log;
+    return fixClock(log);
 }
 
 /** ddl_decode.py names unknown sensors "unknown_0xNN". */

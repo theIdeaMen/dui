@@ -98,7 +98,7 @@ export function synthThrow(opts: SynthOptions = {}): DdlLog {
         }
     }
     records.sort((p, q) => p.timeS - q.timeS);
-    return { records, complete: true, trailingBytes: 0, warnings: [] };
+    return { records, complete: true, trailingBytes: 0, warnings: [], clockHz: 1e6 };
 }
 
 function rec(sensorId: number, t: number, values: number[]): DdlRecord {
