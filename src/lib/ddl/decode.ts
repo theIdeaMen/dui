@@ -16,7 +16,8 @@
  *     offset  size  field
  *     0       1     length      total record length in bytes, including this byte
  *     1       1     sensor id   0x1A accel alpha, 0x2B accel beta, 0x3C magnetometer
- *     2       4     timestamp   uint32, microseconds since boot (wraps every ~71.6 min)
+ *     2       4     timestamp   uint32, microseconds since boot (wraps every ~71.6 min),
+ *                                 or in some logs ticks of the 32768 Hz clock (see TICK_HZ)
  *     6       4*n   values      n = (length - 6) / 4 float32 values (x, y, z)
  *
  * This module has no browser or Node dependencies, so it runs anywhere.
@@ -26,6 +27,22 @@ export const HEADER = 'DDL\n';
 export const FOOTER = 'EOF\n';
 const PREFIX_SIZE = 6;
 const TIMESTAMP_WRAP = 2 ** 32;
+
+/**
+ * Some logs count time in ticks of the nRF5340's 32768 Hz clock instead of
+ * microseconds. In the throw logs of 2026-12-15 the samples are 65 to 81 apart,
+ * which would be 12-15 kHz in microseconds; and the spin the accelerometers
+ * measure (which needs no clock) matches the turning of the magnetometer only
+ * at about 30 µs a tick. Logs from 2026-12-14 are in microseconds.
+ */
+export const TICK_HZ = 32768;
+/**
+ * In microseconds, no sensor samples faster than every 500 µs (2 kHz), and the
+ * slowest (the magnetometer) at most every 1000 µs. In 32768 Hz ticks, a
+ * magnetometer at 100 Hz or more is under 330 apart. So a log whose slowest
+ * sensor has samples closer than this is in ticks.
+ */
+const TICK_GAP_LIMIT = 500;
 
 export interface SensorInfo {
     name: string;
@@ -45,7 +62,7 @@ export class DdlError extends Error {}
 
 export interface DdlRecord {
     sensorId: number;
-    /** Raw 32-bit timestamp from the device, in microseconds. */
+    /** Raw 32-bit timestamp from the device: microseconds, or ticks (clockHz). */
     timestampUs: number;
     /** Seconds since the first record, with timestamp wrap-around undone. */
     timeS: number;
@@ -59,6 +76,8 @@ export interface DdlLog {
     /** Bytes left over after the last complete record. */
     trailingBytes: number;
     warnings: string[];
+    /** Timestamps per second: 1e6 (microseconds) or TICK_HZ. */
+    clockHz: number;
 }
 
 export function sensorName(id: number): string {
@@ -79,13 +98,50 @@ function matchesAt(data: Uint8Array, pos: number, text: string): boolean {
 
 /** Parse the raw contents of a .ddl file. */
 export function parse(data: Uint8Array): DdlLog {
+    return fixClock(parseRecords(data));
+}
+
+/**
+ * Rescale the times of a log read as microseconds if its timestamps are in
+ * fact clock ticks (TICK_HZ). Also for CSV from ddl_decode.py, which assumes
+ * microseconds.
+ */
+export function fixClock(log: DdlLog): DdlLog {
+    const hz = detectClockHz(log.records);
+    if (hz !== log.clockHz) {
+        for (const r of log.records) r.timeS = (r.timeS * log.clockHz) / hz;
+        log.clockHz = hz;
+        log.warnings.push(`the timestamps count a ${hz} Hz clock, not microseconds, so times are scaled to match`);
+    }
+    return log;
+}
+
+/** 1e6 if the timestamps are microseconds, TICK_HZ if they are clock ticks. */
+export function detectClockHz(records: DdlRecord[]): number {
+    const bySensor = new Map<number, number[]>();
+    for (const r of records) {
+        let t = bySensor.get(r.sensorId);
+        if (!t) bySensor.set(r.sensorId, (t = []));
+        t.push(r.timeS);
+    }
+    let slowest = 0;
+    for (const t of bySensor.values()) {
+        if (t.length < 10) continue;
+        t.sort((p, q) => p - q);
+        const gaps = t.slice(1).map((v, i) => (v - t[i]) * 1e6).sort((p, q) => p - q);
+        slowest = Math.max(slowest, gaps[gaps.length >> 1]);
+    }
+    return slowest > 0 && slowest < TICK_GAP_LIMIT ? TICK_HZ : 1e6;
+}
+
+function parseRecords(data: Uint8Array): DdlLog {
     if (data.length === 0) throw new DdlError('the file is empty: the log has no data');
     if (!matchesAt(data, 0, HEADER)) {
         throw new DdlError('it does not start with the "DDL" header, so it is damaged or not a DataDisc log');
     }
 
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    const log: DdlLog = { records: [], complete: false, trailingBytes: 0, warnings: [] };
+    const log: DdlLog = { records: [], complete: false, trailingBytes: 0, warnings: [], clockHz: 1e6 };
     const end = data.length;
     let pos = HEADER.length;
     let firstTs: number | null = null;
