@@ -1,44 +1,34 @@
 {
-    "name": "pc-nrfconnect-dui",
-    "version": "0.0.1",
-    "description": "DataDisc User Interface",
-    "displayName": "DUI",
-    "repository": {
-        "type": "git",
-        "url": "https://github.com/theIdeaMen/dui.git"
-    },
-    "author": "Griffin Adams",
-    "license": "SEE LICENSE IN LICENSE",
-    "engines": {
-        "nrfconnect": "^3.11.1"
-    },
-    "main": "dist/bundle.js",
-    "files": [
-        "dist/",
-        "resources/icon.png",
-        "LICENSE"
-    ],
+    "name": "dui",
+    "version": "0.1.0",
+    "private": true,
+    "description": "DataDisc UI: view and download DataDisc throw logs",
+    "license": "MIT",
+    "type": "module",
     "scripts": {
-        "dev": "webpack watch --mode development",
-        "webpack": "webpack build --mode development",
-        "build": "webpack build",
-        "test": "jest",
-        "check": "run-p --silent --continue-on-error --print-label check:*",
-        "check:lint": "eslint --color .",
-        "check:types": "check-for-typescript tsc --noEmit --pretty",
-        "check:license": "nrfconnect-license check",
-        "nordic-publish": "nordic-publish"
+        "dev": "vite",
+        "build": "vite build",
+        "preview": "vite preview",
+        "check": "svelte-check --tsconfig ./tsconfig.json",
+        "test": "vitest run"
     },
     "devDependencies": {
-        "electron-store": "8.0.1",
-        "pc-nrfconnect-shared": "https://github.com/NordicSemiconductor/pc-nrfconnect-shared#v6.0.5",
-        "react": "16.13.1",
-        "react-dom": "16.13.1",
-        "react-redux": "7.2.0"
+        "@sveltejs/vite-plugin-svelte": "^7.3.3",
+        "@tsconfig/svelte": "^5.0.9",
+        "@types/node": "^26.6.12",
+        "@types/w3c-web-usb": "^1.0.14",
+        "svelte": "^5.60.2",
+        "svelte-check": "^4.8.0",
+        "typescript": "^6.0.3",
+        "vite": "^8.4.2",
+        "vite-plugin-pwa": "^2.0.0",
+        "vitest": "^5.1.2"
     },
-    "dependencies": {},
-    "eslintConfig": {
-        "extends": "./node_modules/pc-nrfconnect-shared/config/eslintrc"
-    },
-    "prettier": "./node_modules/pc-nrfconnect-shared/config/prettier.config.js"
+    "dependencies": {
+        "@capacitor-community/bluetooth-le": "^8.4.0",
+        "@capacitor/core": "^9.2.0",
+        "cbor-x": "^1.6.9",
+        "fflate": "^0.8.4",
+        "uplot": "^1.6.32"
+    }
 }

@@ -1,0 +1,137 @@
+<script lang="ts">
+    import { toCsv } from '../lib/ddl/decode';
+    import { saveFile } from '../lib/save';
+    import type { LoadedLog } from '../lib/state.svelte';
+    import Chart from './Chart.svelte';
+
+    let { loaded }: { loaded: LoadedLog } = $props();
+
+    const summary = $derived(loaded.summary);
+    const base = $derived(loaded.name.replace(/\.ddl$/i, ''));
+    const G = 9.80665;
+
+    function exportCsv() {
+        saveFile(toCsv(loaded.log.records), `${base}.csv`, 'text/csv');
+    }
+
+    function saveRaw() {
+        const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-');
+        saveFile(new Uint8Array(loaded.bytes), `${base}-${stamp}.ddl`);
+    }
+</script>
+
+<section class="panel">
+    <div class="title">
+        <div>
+            <h2>{loaded.name}</h2>
+            <p class="muted">
+                {#if loaded.source === 'sample'}
+                    Synthetic example, not recorded on a disc
+                {:else if loaded.source === 'bluetooth'}
+                    Downloaded over Bluetooth
+                {:else}
+                    Opened from a file
+                {/if}
+            </p>
+        </div>
+        <div class="actions">
+            {#if loaded.source === 'bluetooth'}
+                <button onclick={saveRaw}>Save .ddl</button>
+            {/if}
+            <button onclick={exportCsv}>Export CSV</button>
+        </div>
+    </div>
+
+    <dl class="stats">
+        <div><dt>Duration</dt><dd>{summary.durationS.toFixed(3)} s</dd></div>
+        <div><dt>Records</dt><dd>{summary.records.toLocaleString()}</dd></div>
+        <div><dt>Ended cleanly</dt><dd>{summary.complete ? 'Yes' : 'No, the log was cut off'}</dd></div>
+    </dl>
+
+    {#if loaded.log.trailingBytes > 0}
+        <p class="damage" role="status">
+            The end of this log is damaged: its last {loaded.log.trailingBytes.toLocaleString()} bytes can’t be read
+            (for example, USB was plugged in while it was logging). The {summary.records.toLocaleString()} records
+            before that are shown.
+        </p>
+    {:else if !summary.complete}
+        <p class="damage" role="status">
+            This log has no end marker, so it was cut off (for example, the disc lost power). Up to about a second at
+            the end may be missing.
+        </p>
+    {/if}
+
+    {#if summary.warnings.length}
+        <details class="warnings">
+            <summary>{summary.warnings.length} warning{summary.warnings.length > 1 ? 's' : ''}</summary>
+            <ul>
+                {#each summary.warnings as w}<li>{w}</li>{/each}
+            </ul>
+        </details>
+    {/if}
+</section>
+
+{#each summary.sensors as s (s.sensorId)}
+    <section class="panel">
+        <div class="title">
+            <h2>{s.label}</h2>
+            <p class="muted">
+                {s.time.length.toLocaleString()} samples
+                {#if s.rateHz}· {s.rateHz.toFixed(0)} Hz{/if}
+                · peak {s.peakMagnitude.toPrecision(3)} {s.unit}
+                {#if s.unit === 'm/s²'}({(s.peakMagnitude / G).toFixed(1)} g){/if}
+                at {s.peakTimeS.toFixed(3)} s
+            </p>
+        </div>
+        <Chart series={s} />
+    </section>
+{:else}
+    <p class="muted">This log has no records.</p>
+{/each}
+
+<style>
+    .title {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: start;
+        gap: 0.5rem 1rem;
+        margin-bottom: 0.75rem;
+    }
+    .title h2 {
+        margin: 0;
+        overflow-wrap: anywhere;
+    }
+    .title p {
+        margin: 0.1rem 0 0;
+    }
+    .actions {
+        display: flex;
+        gap: 0.5rem;
+    }
+    .stats {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+        gap: 0.75rem;
+        margin: 0;
+    }
+    .stats dt {
+        color: var(--muted);
+        font-size: 0.85rem;
+    }
+    .stats dd {
+        margin: 0;
+        font-size: 1.15rem;
+        font-variant-numeric: tabular-nums;
+    }
+    .warnings {
+        margin-top: 0.75rem;
+    }
+    .damage {
+        margin: 0.75rem 0 0;
+        padding: 0.75rem 1rem;
+        border-radius: var(--radius);
+        background: var(--warning-bg);
+        color: var(--warning);
+    }
+</style>

@@ -1,0 +1,99 @@
+:root {
+    color-scheme: light dark;
+    --bg: #f6f7f9;
+    --panel: #ffffff;
+    --text: #17202a;
+    --muted: #5b6673;
+    --line: #dde2e8;
+    --accent: #c97a12;
+    --accent-text: #ffffff;
+    --error: #a1261b;
+    --error-bg: #fbe9e7;
+    --warning: #7a4b00;
+    --warning-bg: #fdf1dc;
+    --success: #14613f;
+    --success-bg: #e3f4ea;
+    --radius: 10px;
+    --series-x: #2f6fdb;
+    --series-y: #d9711c;
+    --series-z: #1f9d6b;
+    --series-m: #56606b;
+    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    line-height: 1.45;
+    color: var(--text);
+    background: var(--bg);
+    -webkit-text-size-adjust: 100%;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #0f1720;
+        --panel: #17212c;
+        --text: #e6ebf0;
+        --muted: #9aa6b2;
+        --line: #2a3644;
+        --accent: #f2a33a;
+        --accent-text: #17202a;
+        --error: #ffb4a8;
+        --error-bg: #3b1d1a;
+        --warning: #f7cf8c;
+        --warning-bg: #3a2c14;
+        --success: #9be2bd;
+        --success-bg: #163326;
+        --series-x: #6ea0ff;
+        --series-y: #f5a25a;
+        --series-z: #4fd1a0;
+        --series-m: #c3ccd5;
+    }
+}
+
+body {
+    margin: 0;
+}
+
+.panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 1rem;
+}
+
+.panel h2 {
+    font-size: 1rem;
+    margin: 0 0 0.6rem;
+}
+
+.muted {
+    color: var(--muted);
+}
+
+button,
+.button {
+    font: inherit;
+    min-height: 2.75rem; /* comfortable touch target */
+    padding: 0.5rem 1rem;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    color: var(--text);
+    cursor: pointer;
+}
+
+button.primary,
+.button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-text);
+    font-weight: 600;
+}
+
+button:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+button:focus-visible,
+.button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}

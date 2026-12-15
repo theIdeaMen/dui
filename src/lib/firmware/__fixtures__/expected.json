@@ -1,0 +1,32 @@
+{
+  "app-1.2.3+4.bin": {
+    "load_addr": 81920,
+    "version": "1.2.3+4",
+    "sha256": "debc1c9c75d7480ffe0c129bfce4402f4868734e9e30592070e538528d6a3a66",
+    "signed": true
+  },
+  "app-no-load-address.bin": {
+    "load_addr": 0,
+    "version": "1.0.0+0",
+    "sha256": "e52b784b67fc79fa3d79b7ed6a96e177b2d4a0c509611c761c5b3b9faaf9d7a9",
+    "signed": true
+  },
+  "app-protected-tlv.bin": {
+    "load_addr": 81920,
+    "version": "2.0.0+0",
+    "sha256": "a0d69b1ae1460080352e6f21c3f7429dc193c746c58f7fa8d8bc42765afd4e5b",
+    "signed": true
+  },
+  "app-unsigned.bin": {
+    "load_addr": 81920,
+    "version": "1.0.0+0",
+    "sha256": "c5fb2ecd1962154138811c2192fe590009fd0e214a285619b49f0fb86e90ca80",
+    "signed": false
+  },
+  "netcore.bin": {
+    "load_addr": 16812032,
+    "version": "1.0.0+0",
+    "sha256": "1bc4d2f56b80cf9a0e36f3ad9d4ec497ade12dabbea65919c3f7fb532c765783",
+    "signed": true
+  }
+}
