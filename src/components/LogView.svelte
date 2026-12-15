@@ -2,12 +2,15 @@
     import { toCsv } from '../lib/ddl/decode';
     import { saveFile } from '../lib/save';
     import type { LoadedLog } from '../lib/state.svelte';
+    import { analyzeMotion } from '../lib/motion/spin';
     import Chart from './Chart.svelte';
+    import SpinView from './SpinView.svelte';
 
     let { loaded }: { loaded: LoadedLog } = $props();
 
     const summary = $derived(loaded.summary);
-    const base = $derived(loaded.name.replace(/\.ddl$/i, ''));
+    const base = $derived(loaded.name.replace(/\.(ddl|csv)$/i, ''));
+    const motion = $derived(analyzeMotion(summary));
     const G = 9.80665;
 
     function exportCsv() {
@@ -29,6 +32,8 @@
                     Synthetic example, not recorded on a disc
                 {:else if loaded.source === 'bluetooth'}
                     Downloaded over Bluetooth
+                {:else if loaded.source === 'csv'}
+                    Opened from a CSV export
                 {:else}
                     Opened from a file
                 {/if}
@@ -45,7 +50,9 @@
     <dl class="stats">
         <div><dt>Duration</dt><dd>{summary.durationS.toFixed(3)} s</dd></div>
         <div><dt>Records</dt><dd>{summary.records.toLocaleString()}</dd></div>
-        <div><dt>Ended cleanly</dt><dd>{summary.complete ? 'Yes' : 'No, the log was cut off'}</dd></div>
+        <div><dt>Ended cleanly</dt><dd>
+                {#if loaded.source === 'csv'}Not known (CSV){:else}{summary.complete ? 'Yes' : 'No, the log was cut off'}{/if}
+            </dd></div>
     </dl>
 
     {#if loaded.log.trailingBytes > 0}
@@ -71,6 +78,10 @@
     {/if}
 </section>
 
+{#if motion}
+    <SpinView {motion} />
+{/if}
+
 {#each summary.sensors as s (s.sensorId)}
     <section class="panel">
         <div class="title">
@@ -83,7 +94,16 @@
                 at {s.peakTimeS.toFixed(3)} s
             </p>
         </div>
-        <Chart series={s} />
+        <Chart
+            time={s.time}
+            unit={s.unit}
+            lines={[
+                { label: 'x', color: '--series-x', values: s.x },
+                { label: 'y', color: '--series-y', values: s.y },
+                { label: 'z', color: '--series-z', values: s.z },
+                { label: '|v|', color: '--series-m', values: s.magnitude, show: false },
+            ]}
+        />
     </section>
 {:else}
     <p class="muted">This log has no records.</p>

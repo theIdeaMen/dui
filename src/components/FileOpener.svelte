@@ -1,12 +1,19 @@
 <script lang="ts">
-    import { app, showLog } from '../lib/state.svelte';
+    import { app, showCsv, showLog } from '../lib/state.svelte';
 
     let dragging = $state(false);
     let input: HTMLInputElement;
 
-    async function open(file: File | undefined) {
-        if (!file) return;
-        showLog(file.name, 'file', new Uint8Array(await file.arrayBuffer()));
+    /** A .ddl log, or CSV exports of one (one file, or one per sensor). */
+    async function open(list: FileList | null | undefined) {
+        const files = [...(list ?? [])];
+        if (!files.length) return;
+        const csv = files.filter(f => /\.csv$/i.test(f.name));
+        if (csv.length) {
+            showCsv(await Promise.all(csv.map(async f => ({ name: f.name, text: await f.text() }))));
+        } else {
+            showLog(files[0].name, 'file', new Uint8Array(await files[0].arrayBuffer()));
+        }
     }
 
     async function openSample() {
@@ -29,7 +36,7 @@
     function onDrop(e: DragEvent) {
         e.preventDefault();
         dragging = false;
-        void open(e.dataTransfer?.files[0]);
+        void open(e.dataTransfer?.files);
     }
 </script>
 
@@ -38,7 +45,8 @@
 <div class="panel" class:dragging>
     <h2>Log file</h2>
     <p class="muted">
-        Open a <code>.ddl</code> file, for example from the disc’s USB drive. You can also drop it on the page.
+        Open a <code>.ddl</code> file, for example from the disc’s USB drive, or its CSV export (choose all the CSV
+        files of one log together). You can also drop them on the page.
     </p>
     <div class="actions">
         <button onclick={() => input.click()}>Open log file…</button>
@@ -48,10 +56,11 @@
     <input
         bind:this={input}
         type="file"
-        accept=".ddl,application/octet-stream"
+        accept=".ddl,.csv,application/octet-stream,text/csv"
+        multiple
         hidden
         onchange={e => {
-            void open(e.currentTarget.files?.[0]);
+            void open(e.currentTarget.files);
             e.currentTarget.value = '';
         }}
     />
