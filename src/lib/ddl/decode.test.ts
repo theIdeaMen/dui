@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-import { DdlError, FOOTER, HEADER, formatG, parse, toCsv } from './decode';
+import { DdlError, FOOTER, HEADER, TICK_HZ, detectClockHz, formatG, parse, toCsv } from './decode';
 
 /** Encode one record the way spi_flash_thread() in the firmware does. */
 function record(sensorId: number, ts: number, ...values: number[]): Uint8Array {
@@ -136,5 +136,18 @@ describe('the sample throw', () => {
 describe('errors for damaged files', () => {
     it('says an empty file is empty', () => {
         expect(() => parse(new Uint8Array(0))).toThrow(/empty/);
+    });
+});
+
+describe('detectClockHz', () => {
+    const at = (sensorId: number, gap: number, n = 20) =>
+        Array.from({ length: n }, (_, i) => ({ sensorId, timestampUs: i * gap, timeS: (i * gap) / 1e6, values: [] }));
+
+    it('reads microseconds when the slowest sensor is 100 Hz', () => {
+        expect(detectClockHz([...at(0x1a, 1250), ...at(0x3c, 10_000)])).toBe(1e6);
+    });
+
+    it('reads 32768 Hz ticks when samples are a few dozen apart', () => {
+        expect(detectClockHz([...at(0x1a, 81), ...at(0x3c, 65)])).toBe(TICK_HZ);
     });
 });

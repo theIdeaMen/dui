@@ -19,7 +19,7 @@
  * No browser APIs: this runs in Node tests and in a native app alike.
  */
 import type { LogSummary, SensorSeries } from '../ddl/analysis';
-import { ACCEL_SEPARATION_M, BASELINE, G, TANGENT } from './geometry';
+import { ACCEL_SEPARATION_M, ALPHA_AT, BASELINE, G, TANGENT } from './geometry';
 
 /** Samples per second of the common time grid. */
 export const GRID_HZ = 1000;
@@ -90,22 +90,33 @@ export function analyzeMotion(summary: LogSummary): Motion | null {
     const a = resample(alpha, time);
     const b = resample(beta, time);
 
-    // Calibrate: scale each accelerometer to read 1 g while the disc is still.
-    // A gain difference would otherwise turn a hard pull into apparent spin.
+    // Match the two accelerometers' gains while the disc is still: a gain
+    // difference would otherwise turn a hard pull into apparent spin. Only
+    // their ratio, not 1 g: lying still each reads gravity on z with an offset
+    // of about 0.75 m/s² (1 g reads 10.3-10.5 face up and 8.8-9.0 face down in
+    // the throw of 2026-12-15), so scaling to 1 g would be 4-8% off, and would
+    // say nothing about x and y, the axes the spin is measured in. The offsets
+    // are much the same on both, so the ratio is good to about 0.5%. As is,
+    // the accelerometers agree with the magnetometer's spin to about 3%.
     const rest0 = restMask(a, b);
-    const gains = [a, b].map(s => restGain(s, rest0));
-    if (gains[0] && gains[1]) {
-        scale(a, gains[0]);
-        scale(b, gains[1]);
+    const ratio = restRatio(a, b, rest0);
+    if (ratio !== null) {
+        scale(a, Math.sqrt(ratio));
+        scale(b, 1 / Math.sqrt(ratio));
     } else {
-        notes.push('The disc is never still in this log, so the accelerometers are not calibrated.');
+        notes.push('The disc is never still in this log, so the accelerometers are not matched.');
     }
     const rest = restMask(a, b);
 
+    // What is left in x and y is an offset between the two accelerometers. Take
+    // it from where the disc lies still, preferably after it has settled at the
+    // end, when it lies the same way up as it flew.
+    const bias = restBias(a, b, rest);
+
     // Difference, lightly smoothed (10 ms): spin changes slowly, noise doesn't.
     const w = Math.round(0.01 * GRID_HZ);
-    const dx = smooth(sub(a.x, b.x), w);
-    const dy = smooth(sub(a.y, b.y), w);
+    const dx = smooth(sub(a.x, b.x).map(v => v - bias[0]), w);
+    const dy = smooth(sub(a.y, b.y).map(v => v - bias[1]), w);
     const along = dx.map((v, i) => v * BASELINE[0] + dy[i] * BASELINE[1]);
     const across = dx.map((v, i) => v * TANGENT[0] + dy[i] * TANGENT[1]);
 
@@ -117,11 +128,16 @@ export function analyzeMotion(summary: LogSummary): Motion | null {
         if (v < -20) neg++;
         else if (v > 20) pos++;
     }
-    let sign: 1 | -1 | null = null;
-    if (neg + pos >= 50 && Math.max(neg, pos) >= 0.9 * (neg + pos)) sign = neg > pos ? 1 : -1;
-    const alphaIs = sign === 1 ? 'U12' : sign === -1 ? 'U10' : null;
+    let seen: 1 | -1 | null = null;
+    if (neg + pos >= 50 && Math.max(neg, pos) >= 0.9 * (neg + pos)) seen = neg > pos ? 1 : -1;
+    const alphaIs = seen === 1 ? 'U12' : seen === -1 ? 'U10' : null;
+    if (alphaIs && alphaIs !== ALPHA_AT) {
+        notes.push(`Accelerometer α reads as if it were at ${alphaIs}, not at ${ALPHA_AT} as on the boards so far.`);
+    }
+    // Without enough spin to tell, alpha is where it has always been.
+    const sign: 1 | -1 = seen ?? (ALPHA_AT === 'U12' ? 1 : -1);
 
-    const omega = along.map(v => Math.sqrt(Math.max(0, sign === null ? Math.abs(v) : -sign * v) / ACCEL_SEPARATION_M));
+    const omega = along.map(v => Math.sqrt(Math.max(0, -sign * v) / ACCEL_SEPARATION_M));
     const speed = omega.map(v => v / (2 * Math.PI));
 
     const centre = { x: avg(a.x, b.x), y: avg(a.y, b.y), z: avg(a.z, b.z) };
@@ -150,11 +166,15 @@ export function analyzeMotion(summary: LogSummary): Motion | null {
                     `${flight.releaseRps.toFixed(1)} rev/s, so it isn’t used for the direction of spin.`,
             );
         }
-        if (sign !== null) {
-            // Integrate dw/dt from the last still moment before release.
+        {
+            // Integrate dw/dt over the spin-up: from the last moment before
+            // release when the disc spun at under a tenth of its release
+            // spin. Not from the last still moment: the hand is rarely still,
+            // and over a second or two a small offset across the board adds
+            // up to more than the spin (it did in the throw of 2026-12-15).
             const iRelease = Math.round((flight.releaseS - start) * GRID_HZ);
             let i0 = iRelease;
-            while (i0 > 0 && !rest[i0] && iRelease - i0 < 2 * GRID_HZ) i0--;
+            while (i0 > 0 && !(omega[i0] < 0.1 * omega[iRelease]) && iRelease - i0 < GRID_HZ) i0--;
             let w = 0;
             for (let i = i0; i < iRelease; i++) {
                 const dw = (sign * across[i]) / ACCEL_SEPARATION_M;
@@ -169,7 +189,6 @@ export function analyzeMotion(summary: LogSummary): Motion | null {
             }
         }
     }
-    if (sign === null) notes.push('Not enough spin in this log to tell which board position each accelerometer is at.');
 
     const rps = speed.map(v => (Number.isNaN(v) ? NaN : v < floorRps ? 0 : (direction || 1) * v));
     const turns: number[] = new Array(n);
@@ -239,17 +258,50 @@ function restMask(a: Xyz, b: Xyz): boolean[] {
     return stillMask(centreMag, Math.round(0.2 * GRID_HZ)).map((s, i) => s && apart[i] < 2);
 }
 
-/** Gain that makes the median reading at rest exactly 1 g, or null. */
-function restGain(s: Xyz, rest: boolean[]): number | null {
-    const mags: number[] = [];
+/** Median |beta| / |alpha| while still, or null. */
+function restRatio(a: Xyz, b: Xyz, rest: boolean[]): number | null {
+    const r: number[] = [];
     for (let i = 0; i < rest.length; i++) {
-        if (rest[i]) mags.push(Math.hypot(s.x[i], s.y[i], s.z[i]));
+        if (rest[i]) r.push(Math.hypot(b.x[i], b.y[i], b.z[i]) / Math.hypot(a.x[i], a.y[i], a.z[i]));
     }
-    return mags.length > 0.2 * GRID_HZ ? G / quantile(mags, 0.5) : null;
+    return r.length > 0.2 * GRID_HZ ? quantile(r, 0.5) : null;
 }
 
 function scale(s: Xyz, k: number): void {
     for (const key of ['x', 'y', 'z'] as const) s[key] = s[key].map(v => v * k);
+}
+
+/**
+ * Median x and y of alpha minus beta while still, from the last still stretch
+ * of at least 0.5 s (the disc settled after landing), else from all of them.
+ */
+function restBias(a: Xyz, b: Xyz, rest: boolean[]): [number, number] {
+    const minRun = 0.5 * GRID_HZ;
+    let last: [number, number] | null = null;
+    for (let i = rest.length - 1, end = -1; i >= -1; i--) {
+        const still = i >= 0 && rest[i];
+        if (still && end < 0) end = i + 1;
+        if (!still && end >= 0) {
+            if (end - (i + 1) >= minRun) {
+                last = [i + 1, end];
+                break;
+            }
+            end = -1;
+        }
+    }
+    const pick = (i: number) => (last ? i >= last[0] && i < last[1] : rest[i]);
+    const xs: number[] = [];
+    const ys: number[] = [];
+    for (let i = 0; i < rest.length; i++) {
+        if (!pick(i)) continue;
+        const x = a.x[i] - b.x[i];
+        const y = a.y[i] - b.y[i];
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+            xs.push(x);
+            ys.push(y);
+        }
+    }
+    return xs.length > 0.2 * GRID_HZ ? [quantile(xs, 0.5), quantile(ys, 0.5)] : [0, 0];
 }
 
 const sub = (p: number[], q: number[]) => p.map((v, i) => v - q[i]);
