@@ -95,6 +95,15 @@ describe('parse', () => {
         expect(log.records.map(r => Math.round(r.timeS * 1e6))).toEqual([0, -500, 1500]);
     });
 
+    it('decodes range records, NaN for no echo', () => {
+        const log = parse(
+            logBytes([record(0x4d, 1_000_000, 594.625, 8915, 4352), record(0x4d, 1_050_000, NaN, 312, 65535)]),
+        );
+        expect(log.warnings).toEqual([]);
+        expect(log.records[0].values).toEqual([594.625, 8915, 4352]);
+        expect(log.records[1].values[0]).toBeNaN();
+    });
+
     it('warns about unknown sensors and keeps their records', () => {
         const log = parse(logBytes([record(0x77, 0, 1, 2, 3)]));
         expect(log.records).toHaveLength(1);
@@ -149,5 +158,11 @@ describe('detectClockHz', () => {
 
     it('reads 32768 Hz ticks when samples are a few dozen apart', () => {
         expect(detectClockHz([...at(0x1a, 81), ...at(0x3c, 65)])).toBe(TICK_HZ);
+    });
+
+    it('ignores the rangefinder, which is far slower than either clock limit', () => {
+        // 50 ms apart: 1638 ticks, which alone would look like microseconds.
+        expect(detectClockHz([...at(0x1a, 81), ...at(0x3c, 65), ...at(0x4d, 1638)])).toBe(TICK_HZ);
+        expect(detectClockHz([...at(0x1a, 1250), ...at(0x3c, 10_000), ...at(0x4d, 50_000)])).toBe(1e6);
     });
 });

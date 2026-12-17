@@ -97,21 +97,43 @@
             <p class="muted">
                 {s.time.length.toLocaleString()} samples
                 {#if s.rateHz}· {s.rateHz.toFixed(0)} Hz{/if}
-                · peak {s.peakMagnitude.toPrecision(3)} {s.unit}
-                {#if s.unit === 'm/s²'}({(s.peakMagnitude / G).toFixed(1)} g){/if}
-                at {s.peakTimeS.toFixed(3)} s
+                {#if s.targets}
+                    · echo in {(s.targets.share * 100).toFixed(0)}%
+                    {#if s.targets.minMm !== null && s.targets.maxMm !== null}
+                        · {s.targets.minMm.toFixed(0)} to {s.targets.maxMm.toFixed(0)} mm
+                    {/if}
+                {:else}
+                    · peak {s.peakMagnitude.toPrecision(3)} {s.unit}
+                    {#if s.unit === 'm/s²'}({(s.peakMagnitude / G).toFixed(1)} g){/if}
+                    at {s.peakTimeS.toFixed(3)} s
+                {/if}
             </p>
         </div>
-        <Chart
-            time={s.time}
-            unit={s.unit}
-            lines={[
-                { label: 'x', color: '--series-x', values: s.x },
-                { label: 'y', color: '--series-y', values: s.y },
-                { label: 'z', color: '--series-z', values: s.z },
-                { label: '|v|', color: '--series-m', values: s.magnitude, show: false },
-            ]}
-        />
+        {#if s.targets}
+            <p class="muted note">
+                From the downward-facing CH201, as the disc reports it (not corrected). Gaps are measurements with no
+                echo. Amplitude is the echo's strength.
+            </p>
+            <Chart
+                time={s.time}
+                unit={s.unit}
+                lines={[
+                    { label: 'distance', color: '--series-x', values: s.x },
+                    { label: 'amplitude', color: '--series-m', values: s.y, show: false },
+                ]}
+            />
+        {:else}
+            <Chart
+                time={s.time}
+                unit={s.unit}
+                lines={[
+                    { label: 'x', color: '--series-x', values: s.x },
+                    { label: 'y', color: '--series-y', values: s.y },
+                    { label: 'z', color: '--series-z', values: s.z },
+                    { label: '|v|', color: '--series-m', values: s.magnitude, show: false },
+                ]}
+            />
+        {/if}
     </section>
 {:else}
     <p class="muted">This log has no records.</p>
@@ -132,6 +154,10 @@
     }
     .title p {
         margin: 0.1rem 0 0;
+    }
+    .note {
+        margin: -0.5rem 0 0.75rem;
+        font-size: 0.9rem;
     }
     .actions {
         display: flex;

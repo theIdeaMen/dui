@@ -15,10 +15,16 @@
  *
  *     offset  size  field
  *     0       1     length      total record length in bytes, including this byte
- *     1       1     sensor id   0x1A accel alpha, 0x2B accel beta, 0x3C magnetometer
+ *     1       1     sensor id   0x1A accel alpha, 0x2B accel beta, 0x3C magnetometer,
+ *                                 0x4D range (CH201, facing down)
  *     2       4     timestamp   uint32, microseconds since boot (wraps every ~71.6 min),
  *                                 or in some logs ticks of the 32768 Hz clock (see TICK_HZ)
  *     6       4*n   values      n = (length - 6) / 4 float32 values (x, y, z)
+ *
+ * Accelerometers are in m/s², the magnetometer in µT. Range records hold
+ * x = distance to the ground in mm (NaN when no echo crossed the threshold),
+ * y = echo amplitude and z = the raw time of flight; their timestamp is the
+ * end of the chip's listening window, up to about 30 ms after the ping.
  *
  * This module has no browser or Node dependencies, so it runs anywhere.
  */
@@ -36,11 +42,18 @@ const TIMESTAMP_WRAP = 2 ** 32;
  * at about 30 µs a tick. Logs from 2026-12-14 are in microseconds.
  */
 export const TICK_HZ = 32768;
+/** The CH201 rangefinder, facing the ground. */
+export const RANGE_ID = 0x4d;
+
+/** Sensors that sample at 100 Hz or faster, which tell the clock apart. */
+const CLOCK_SENSORS = new Set([0x1a, 0x2b, 0x3c]);
+
 /**
  * In microseconds, no sensor samples faster than every 500 µs (2 kHz), and the
  * slowest (the magnetometer) at most every 1000 µs. In 32768 Hz ticks, a
  * magnetometer at 100 Hz or more is under 330 apart. So a log whose slowest
- * sensor has samples closer than this is in ticks.
+ * sensor has samples closer than this is in ticks. The rangefinder (every
+ * 50 ms or so) is left out: it is far slower than either.
  */
 const TICK_GAP_LIMIT = 500;
 
@@ -53,7 +66,8 @@ export interface SensorInfo {
 export const SENSORS: Record<number, SensorInfo> = {
     0x1a: { name: 'accel_alpha', label: 'Accelerometer α', unit: 'm/s²' },
     0x2b: { name: 'accel_beta', label: 'Accelerometer β', unit: 'm/s²' },
-    0x3c: { name: 'magn', label: 'Magnetometer', unit: 'gauss' },
+    0x3c: { name: 'magn', label: 'Magnetometer', unit: 'µT' },
+    0x4d: { name: 'range', label: 'Distance to the ground', unit: 'mm' },
 };
 
 export const AXES = ['x', 'y', 'z'] as const;
@@ -120,6 +134,7 @@ export function fixClock(log: DdlLog): DdlLog {
 export function detectClockHz(records: DdlRecord[]): number {
     const bySensor = new Map<number, number[]>();
     for (const r of records) {
+        if (!CLOCK_SENSORS.has(r.sensorId)) continue;
         let t = bySensor.get(r.sensorId);
         if (!t) bySensor.set(r.sensorId, (t = []));
         t.push(r.timeS);

@@ -45,11 +45,11 @@
 <details class="help">
     <summary>Can’t find the disc?</summary>
     <ul class="muted">
-        <li>While a paired device is connected to it, the DataDisc stops advertising, so nothing else can find it.</li>
         <li>
-            A paired Windows PC reconnects to it by itself. Disconnect the disc there, or remove it in Windows’
-            Bluetooth settings.
+            The DataDisc takes two connections at once and stops advertising while both are in use, so nothing else
+            can find it then. A paired PC that reconnects to it by itself (Windows does) uses one of them.
         </li>
+        <li>On firmware from before 2026-12-15, one connection is enough to hide it: disconnect the disc there.</li>
         <li>Close other apps that may be connected to it, such as nRF Connect Device Manager.</li>
     </ul>
 </details>

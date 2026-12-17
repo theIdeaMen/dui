@@ -1,5 +1,5 @@
 /** Summaries and plot series computed from a decoded log. No browser APIs. */
-import { type DdlLog, SENSORS, sensorName } from './decode';
+import { type DdlLog, RANGE_ID, SENSORS, sensorName } from './decode';
 
 export interface SensorSeries {
     sensorId: number;
@@ -14,8 +14,18 @@ export interface SensorSeries {
     magnitude: number[];
     /** Average sample rate in Hz, or null with fewer than two samples. */
     rateHz: number | null;
+    /** Largest |v|; for the rangefinder, the largest distance. */
     peakMagnitude: number;
     peakTimeS: number;
+    /** Rangefinder only: how often it saw the ground, and the distances it saw. */
+    targets?: RangeTargets;
+}
+
+export interface RangeTargets {
+    /** Share of measurements with an echo, 0 to 1. */
+    share: number;
+    minMm: number | null;
+    maxMm: number | null;
 }
 
 export interface LogSummary {
@@ -50,7 +60,9 @@ export function analyze(log: DdlLog): LogSummary {
             bySensor.set(r.sensorId, s);
         }
         const [x = NaN, y = NaN, z = NaN] = r.values;
-        const m = Math.hypot(...r.values);
+        // A range record's values are a distance, an amplitude and a time of
+        // flight: only the distance is a size.
+        const m = r.sensorId === RANGE_ID ? x : Math.hypot(...r.values);
         s.time.push(r.timeS);
         s.x.push(x);
         s.y.push(y);
@@ -66,6 +78,7 @@ export function analyze(log: DdlLog): LogSummary {
         sortByTime(s);
         const span = s.time[s.time.length - 1] - s.time[0];
         s.rateHz = span > 0 ? (s.time.length - 1) / span : null;
+        if (s.sensorId === RANGE_ID) s.targets = rangeTargets(s.x);
     }
 
     const recs = log.records;
@@ -73,8 +86,17 @@ export function analyze(log: DdlLog): LogSummary {
         records: recs.length,
         durationS: recs.length ? recs[recs.length - 1].timeS - recs[0].timeS : 0,
         complete: log.complete,
-        sensors: [...bySensor.values()],
+        sensors: [...bySensor.values()].sort((a, b) => a.sensorId - b.sensorId),
         warnings: log.warnings,
+    };
+}
+
+function rangeTargets(mm: number[]): RangeTargets {
+    const hits = mm.filter(Number.isFinite);
+    return {
+        share: mm.length ? hits.length / mm.length : 0,
+        minMm: hits.length ? hits.reduce((a, b) => Math.min(a, b)) : null,
+        maxMm: hits.length ? hits.reduce((a, b) => Math.max(a, b)) : null,
     };
 }
 
