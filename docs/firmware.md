@@ -1,8 +1,8 @@
 # What DUI needs from the DataDisc firmware
 
-Written against the DataDisc firmware on `main` as of commit `ddcbc70`
-(nRF Connect SDK v3.4.3, Zephyr 4.4), which added log download over
-Bluetooth. Its README is the source of truth for
+Written against the DataDisc firmware on `main` as of commit `3ab83bf`
+(nRF Connect SDK v3.4.3, Zephyr 4.4), which logs the CH201 rangefinder and
+ends logs on stillness. Its README is the source of truth for
 how the disc behaves; this page lists what DUI relies on and what is still
 missing.
 
@@ -49,6 +49,23 @@ missing.
 - Connecting again within about 3 s of a disconnect often times out (cause not
   investigated). DUI waits 4 s after a disconnect, and retries once.
 
+**Log contents**
+
+- Records as `tools/ddl_decode.py` documents them: accelerometers in m/s²,
+  the magnetometer in µT (the BM1422 driver reports µT, not gauss), and the
+  downward-facing CH201 as sensor id `0x4D`: x = distance in mm (NaN with no
+  echo), y = echo amplitude, z = raw time of flight, about every 50 ms. DUI
+  charts the distance as the disc reports it; the firmware's bench fit
+  (true ≈ 1.032 × reading − 67 mm) is not applied.
+- Timestamps in microseconds or, on some builds, 32768 Hz ticks. DUI tells
+  them apart from the accelerometers and magnetometer only; the rangefinder
+  is too slow to tell.
+- A log ends after 9 s of stillness (`CONFIG_DATADISC_IDLE_TIMEOUT_MS`), so a
+  log usually ends with the disc lying still: DUI's spin and flight analysis
+  use that still stretch.
+- `tools/ddl_calibrate.py` writes a per-board calibration JSON. DUI doesn't
+  read it yet; it fits what it needs from each log.
+
 **USB (MCUboot USB DFU)**
 
 - "DataDisc Updater", `2FE3:0101`, in both runtime and DFU mode, for 5
@@ -66,31 +83,17 @@ missing.
   rule as `sysbuild/mcuboot_hooks/`. That is how it refuses the network core
   image.
 
-## Still missing
+## Done in the firmware
 
-1. **Refuse firmware updates while logging.** `src/log_download.c` answers
-   busy for the file system group only. Image uploads are still accepted
-   while the disc logs, which competes with logging for flash and CPU time,
-   and DUI cannot tell the disc is logging. Rejecting image uploads, image
-   test and OS reset with `MGMT_ERR_EBUSY` (rc 10) while
-   `datadisc_state == LOG`, for example from the same notification hook
-   (`MGMT_EVT_OP_CMD_RECV` for groups 0 and 1), would let DUI say "The disc is
-   busy, probably logging".
-
-   DUI is ready for this. A busy upload stops the update with that message.
-   A busy image test or OS reset (the image is already on the disc) makes DUI
-   wait and ask again every 2 s for up to 90 s, so the disc restarts as soon
-   as the log ends. If the user stops waiting, or 90 s pass during the reset,
-   DUI reports the new version as marked for install: it installs at the
-   disc's next restart.
+- **Refusing firmware updates while logging** (PR #4): image uploads, image
+  test and OS reset get busy (rc 10) while the disc logs. DUI stops an upload
+  with "The disc is busy, probably logging", and waits up to 90 s for a busy
+  test or reset.
+- **Advertising while a connection is open** (PR #6), so Chrome can find a
+  disc that Windows has reconnected to.
 
 ## Nice to have
 
 - **No Zadig on Windows.** If MCUboot's USB updater served Microsoft OS 2.0
   descriptors naming WinUSB, Windows would install the driver by itself.
   MCUboot uses Zephyr's older USB stack, so check how much work that is.
-- **Finding the disc from a browser on Windows.** A paired Windows PC
-  reconnects to the disc by itself, and then the disc stops advertising, so
-  Chrome's device list cannot find it. Advertising while one connection is
-  open (`CONFIG_BT_MAX_CONN=2` allows a second) would avoid having to
-  disconnect it in Windows' settings first.
