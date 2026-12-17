@@ -32,7 +32,16 @@
     // Seen from above: counterclockwise is a negative SVG rotation.
     const angle = $derived(-Z_UP * motion.turns[i] * 360);
     const phase = $derived(
-        !flight ? '' : t < flight.releaseS ? 'Before release' : t <= flight.landingS ? 'In flight' : 'Landed',
+        !flight
+            ? ''
+            : t < flight.releaseS
+              ? 'Before release'
+              : // The first moments out of the hand get a Star Trek name.
+                t < flight.releaseS + 0.15
+                ? 'Saucer separation'
+                : t <= flight.landingS
+                  ? 'In flight'
+                  : 'Landed',
     );
 
     $effect(() => {

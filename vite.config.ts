@@ -15,8 +15,8 @@ export default defineConfig({
                 name: 'DataDisc',
                 short_name: 'DataDisc',
                 description: 'View and download DataDisc throw logs',
-                theme_color: '#0f1720',
-                background_color: '#0f1720',
+                theme_color: '#000000',
+                background_color: '#000000',
                 display: 'standalone',
                 start_url: '.',
                 icons: [

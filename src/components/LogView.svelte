@@ -31,7 +31,7 @@
 <section class="panel">
     <div class="title">
         <div>
-            <h2>{loaded.name}</h2>
+            <h2 class="keep-case">{loaded.name}</h2>
             <p class="muted">
                 {#if loaded.source === 'sample'}
                     Synthetic example, not recorded on a disc
