@@ -175,6 +175,8 @@ export function estimateFlight(summary: LogSummary, motion: Motion, opts: Flight
     out.hold = hold;
 
     const magn = summary.sensors.find(s => s.name === 'magn');
+    // Fit from the log when it can: a calibration file from another day may
+    // not fit this log (calibration-check.ts says so).
     let cal = magn ? (calibrateMagnetometer(magn) ?? (magnCalibrated ? calibratedField(magn) : null)) : null;
     if (!magn) notes.push('There is no magnetometer in this log, so the tilt in flight can’t be measured.');
     else if (!cal)
