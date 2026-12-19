@@ -85,6 +85,11 @@ describe('tilt and flight path of the real right-hand backhand throw', () => {
         expect(est.magnetometer!.dipDeg!).toBeLessThan(70);
     });
 
+    it('has no still start before the throw (logged before the firmware asked for one)', () => {
+        expect(est.hold).toBeNull();
+        expect(est.stillStartS!).toBeGreaterThan(m.flight!.landingS);
+    });
+
     it('releases near level and fades left (hyzer) by the landing', () => {
         const r = est.release!;
         expect(Math.abs(r.bankDeg)).toBeLessThan(10);

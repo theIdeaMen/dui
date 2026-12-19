@@ -4,6 +4,7 @@
     import type { LoadedLog } from '../lib/state.svelte';
     import { estimateFlight } from '../lib/motion/flight';
     import { analyzeMotion } from '../lib/motion/spin';
+    import { findStillStart } from '../lib/motion/still-start';
     import Chart from './Chart.svelte';
     import FlightView from './FlightView.svelte';
     import SpinView from './SpinView.svelte';
@@ -14,6 +15,7 @@
     const base = $derived(loaded.name.replace(/\.(ddl|csv)$/i, ''));
     const motion = $derived(analyzeMotion(summary));
     const flight = $derived(motion ? estimateFlight(summary, motion) : null);
+    const stillStart = $derived(findStillStart(summary));
     /** Playback position, shared by the spin and flight views. */
     let t = $state(0);
     const G = 9.80665;
@@ -58,6 +60,18 @@
         <div><dt>Ended cleanly</dt><dd>
                 {#if loaded.source === 'csv'}Not known (CSV){:else}{summary.complete ? 'Yes' : 'No, the log was cut off'}{/if}
             </dd></div>
+        {#if stillStart}
+            <div title="Held steady for 1 s: when the disc's LED stops being solid">
+                <dt>Still start</dt>
+                <dd>{stillStart.reachedS === null ? 'None' : `at ${stillStart.reachedS.toFixed(1)} s`}</dd>
+            </div>
+            {#if stillStart.endRest}
+                <div title="Lying still until the log ended">
+                    <dt>Rest at the end</dt>
+                    <dd>{(stillStart.endRest.endS - stillStart.endRest.startS).toFixed(1)} s</dd>
+                </div>
+            {/if}
+        {/if}
     </dl>
 
     {#if loaded.log.trailingBytes > 0}

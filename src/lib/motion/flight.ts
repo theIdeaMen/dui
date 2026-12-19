@@ -19,6 +19,14 @@
  * turns the disc and its velocity together, so bank and nose are still
  * fairly well measured.
  *
+ * The hold before the throw. Since firmware 06c6174 the disc asks for a
+ * still start: held steady for 1 s (still-start.ts) before the LED stops
+ * being solid. Averaged over that hold, gravity gives the tilt to about 0.1°
+ * and the field gives the heading to about 0.03°, far better than any single
+ * moment. The orientation is set afresh from the last such hold before the
+ * throw (not the first: the thrower may walk around in between), and carried
+ * from there through the reach-back and the throw.
+ *
  * Path. The acceleration at the centre, turned into world axes with that
  * orientation and with gravity taken off, is integrated twice from the last
  * still moment before release (when the speed is known to be zero).
@@ -31,6 +39,7 @@
 import type { LogSummary, SensorSeries } from '../ddl/analysis';
 import { ACCEL_SEPARATION_M, BASELINE, G, Z_UP } from './geometry';
 import { GRID_HZ, type Motion, smooth } from './spin';
+import { type Stretch, findStillStart, lastHoldBefore } from './still-start';
 
 export type Vec3 = [number, number, number];
 /** Unit quaternion [w, x, y, z], turning body axes into world axes. */
@@ -117,6 +126,13 @@ export interface TiltAndPath {
     release: ReleaseTilt | null;
     path: FlightPath | null;
     magnetometer: MagnetometerCalibration | null;
+    /**
+     * The last 1 s steady hold before the throw, which sets the orientation
+     * (null if there is none, or no throw). See still-start.ts.
+     */
+    hold: Stretch | null;
+    /** When the firmware's LED would have stopped being solid; null if never. */
+    stillStartS: number | null;
     notes: string[];
 }
 
@@ -143,8 +159,14 @@ export function estimateFlight(summary: LogSummary, motion: Motion, opts: Flight
         release: null,
         path: null,
         magnetometer: null,
+        hold: null,
+        stillStartS: null,
         notes,
     };
+    const stillStart = findStillStart(summary);
+    out.stillStartS = stillStart?.reachedS ?? null;
+    const hold = stillStart && flight ? lastHoldBefore(stillStart, flight.releaseS) : null;
+    out.hold = hold;
 
     const magn = summary.sensors.find(s => s.name === 'magn');
     let cal = magn ? calibrateMagnetometer(magn) : null;
@@ -188,6 +210,11 @@ export function estimateFlight(summary: LogSummary, motion: Motion, opts: Flight
     out.tiltFrom = cal ? 'magnetometer' : 'rest';
     out.magnetometer = cal;
 
+    // Indexes of the hold before the throw: the orientation is set from it at its end.
+    const toIndex = (t: number) => Math.round((t - time[0]) * GRID_HZ);
+    const iHoldEnd = hold ? Math.min(n - 1, toIndex(hold.endS)) : -1;
+    const iHoldStart = hold ? Math.max(0, toIndex(hold.startS)) : -1;
+
     const inFlight = (i: number) => !!flight && time[i] >= flight.releaseS && time[i] <= flight.landingS + 0.1;
     const turning = precession(motion);
     // Acceleration at the centre in world axes, gravity removed.
@@ -196,6 +223,14 @@ export function estimateFlight(summary: LogSummary, motion: Motion, opts: Flight
     let lastMagT = -Infinity;
 
     for (let i = iInit; i < n; i++) {
+        if (i === iHoldEnd && cal && magn) {
+            const a = holdAttitude(centre, magn, cal, time[iHoldStart], time[iHoldEnd], iHoldStart, iHoldEnd);
+            if (a) {
+                q = a.q;
+                field = a.field;
+                cal.dipDeg = a.dipDeg;
+            }
+        }
         const fb: Vec3 = [centre.x[i], centre.y[i], centre.z[i]];
         const fOk = fb.every(Number.isFinite);
         const wz = Number.isFinite(motion.rps[i]) ? 2 * Math.PI * motion.rps[i] : 0;
@@ -432,6 +467,51 @@ export function estimateFlight(summary: LogSummary, motion: Motion, opts: Flight
         out.release = { bankDeg: bank, noseDeg: nose, kind };
     }
     return out;
+}
+
+/**
+ * The orientation from a hold: "up" from the centre's acceleration and the
+ * field from the magnetometer, each averaged over it. World axes as at the
+ * start (x along the field's level part), so it continues the same frame.
+ */
+function holdAttitude(
+    centre: Motion['centre'],
+    magn: SensorSeries,
+    cal: MagnetometerCalibration,
+    t0: number,
+    t1: number,
+    i0: number,
+    i1: number,
+): { q: Quat; field: Vec3; dipDeg: number } | null {
+    const a: Vec3 = [0, 0, 0];
+    let na = 0;
+    for (let i = i0; i <= i1; i++) {
+        const v: Vec3 = [centre.x[i], centre.y[i], centre.z[i]];
+        if (!v.every(Number.isFinite)) continue;
+        for (let k = 0; k < 3; k++) a[k] += v[k];
+        na++;
+    }
+    const b: Vec3 = [0, 0, 0];
+    let nb = 0;
+    for (let k = 0; k < magn.time.length; k++) {
+        if (magn.time[k] < t0 || magn.time[k] > t1) continue;
+        const v = sub([magn.x[k], magn.y[k], magn.z[k]], cal.offset);
+        if (!v.every(Number.isFinite)) continue;
+        for (let j = 0; j < 3; j++) b[j] += v[j];
+        nb++;
+    }
+    if (na < 10 || nb < 10) return null;
+    const up = norm(a);
+    const bm = scale(b, 1 / nb);
+    const h = sub(bm, scale(up, dot(bm, up)));
+    if (Math.hypot(...h) < 1e-6 * cal.strength) return null;
+    const north = norm(h);
+    const field: Vec3 = [Math.hypot(...h), 0, dot(bm, up)];
+    return {
+        q: fromAxes(north, cross(up, north), up),
+        field,
+        dipDeg: (Math.atan2(-field[2], field[0]) * 180) / Math.PI,
+    };
 }
 
 /**

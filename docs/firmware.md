@@ -1,8 +1,8 @@
 # What DUI needs from the DataDisc firmware
 
-Written against the DataDisc firmware on `main` as of commit `3ab83bf`
-(nRF Connect SDK v3.4.3, Zephyr 4.4), which logs the CH201 rangefinder and
-ends logs on stillness. Its README is the source of truth for
+Written against the DataDisc firmware on `main` as of commit `06c6174`
+(nRF Connect SDK v3.4.3, Zephyr 4.4), which keeps the LED solid until a log
+has a still start. Its README is the source of truth for
 how the disc behaves; this page lists what DUI relies on and what is still
 missing.
 
@@ -63,8 +63,17 @@ missing.
 - A log ends after 9 s of stillness (`CONFIG_DATADISC_IDLE_TIMEOUT_MS`), so a
   log usually ends with the disc lying still: DUI's spin and flight analysis
   use that still stretch.
-- `tools/ddl_calibrate.py` writes a per-board calibration JSON. DUI doesn't
-  read it yet; it fits what it needs from each log.
+- The still start: after a double tap the LED stays solid until both
+  accelerometers have been held steady for 1 s. The log has no marker for it,
+  so `src/lib/motion/still-start.ts` runs the firmware's rule (0.5 s windows,
+  steady at ≤ 1.2 m/s² per axis and ≤ 0.4 m/s² between window means; still at
+  0.35 and 0.3) on the logged samples. The flight estimate sets its
+  orientation from the last such hold before the throw. Keep the thresholds
+  in step with `still_update()` in `src/main.c`.
+- `tools/ddl_calibrate.py` writes a per-board calibration JSON (version 1).
+  DUI applies it like `ddl_decode.py --calibration`, and also applies
+  `beta_to_alpha` and `magn_to_alpha`, because its motion code takes all
+  three sensors to share the board's axes. CSV export stays raw.
 
 **USB (MCUboot USB DFU)**
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { analyze } from '../ddl/analysis';
+import type { DdlLog, DdlRecord } from '../ddl/decode';
 import { THROW, type SynthOptions, synthThrow, worldForce } from '../testing/synth-throw';
 import { estimateFlight, precession } from './flight';
 import { G } from './geometry';
@@ -11,6 +12,15 @@ function run(opts: SynthOptions) {
     const summary = analyze(synthThrow(opts));
     const motion = analyzeMotion(summary)!;
     return { motion, est: estimateFlight(summary, motion, { releaseHeightM: -truth(opts).drop, zUp: 1 }) };
+}
+
+/** The log with `extraS` more seconds of the opening rest (repeating its first 0.5 s), times shifted to match. */
+function withRest(log: DdlLog, extraS: number): DdlLog {
+    const first = log.records.filter(r => r.timeS < 0.5);
+    const pad: DdlRecord[] = [];
+    for (let k = 0; k < extraS / 0.5; k++)
+        for (const r of first) pad.push({ ...r, timeS: r.timeS + 0.5 * k, timestampUs: 0 });
+    return { ...log, records: [...pad, ...log.records.map(r => ({ ...r, timeS: r.timeS + extraS }))] };
 }
 
 /** The true path, in the synthetic throw's world axes: release velocity and landing point from release. */
@@ -62,6 +72,28 @@ describe('estimateFlight on synthetic throws', () => {
         expect(Math.abs(path.lateral)).toBeLessThan(1);
         expect(Math.abs(path.launchDeg)).toBeLessThan(2);
         expect(Math.abs(path.headingDeg! - 0) % 360).toBeLessThan(5);
+    });
+
+    it('has no still start before a throw that follows only 1 s of rest', () => {
+        // The firmware's 0.5 s windows don't fit twice into the rest before the pull.
+        const { est } = run({ handling: true });
+        expect(est.hold).toBeNull();
+        expect(est.stillStartS === null || est.stillStartS > THROW.landing).toBe(true);
+    });
+
+    it('sets the orientation from the still start just before the throw', () => {
+        const opts = { ...tilted, releaseTilt: { bankDeg: 15, noseDeg: -5 } };
+        // The same throw after 3 s lying still: a still start, then the throw.
+        const log = withRest(synthThrow(opts), 2);
+        const summary = analyze(log);
+        const motion = analyzeMotion(summary)!;
+        const est = estimateFlight(summary, motion, { releaseHeightM: -truth(opts).drop, zUp: 1 });
+        expect(est.stillStartS).toBeCloseTo(1.0, 0);
+        expect(est.hold!.endS).toBeGreaterThan(2.5);
+        expect(est.hold!.endS).toBeLessThan(2 + THROW.release);
+        expect(est.release!.bankDeg).toBeCloseTo(15, -1);
+        const t = truth(opts);
+        expect(Math.abs(est.path!.releaseSpeed - t.speed) / t.speed).toBeLessThan(0.03);
     });
 
     for (const dipDeg of [80, 65]) {
