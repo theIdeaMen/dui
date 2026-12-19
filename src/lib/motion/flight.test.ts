@@ -154,6 +154,21 @@ describe('estimateFlight on synthetic throws', () => {
         }
     });
 
+    it('uses a magnetometer corrected by the calibration file without turning the disc over', () => {
+        // No handling, so the log can't fit the offset; the file has taken it off already.
+        const log = synthThrow({});
+        for (const r of log.records) if (r.sensorId === 0x3c) r.values = r.values.map((v, k) => v - [18, 0.2, 42.9][k]);
+        const summary = analyze(log);
+        const motion = analyzeMotion(summary)!;
+        const est = estimateFlight(summary, motion, { releaseHeightM: -truth({}).drop, zUp: 1, magnCalibrated: true });
+        expect(est.tiltFrom).toBe('magnetometer');
+        expect(est.magnetometer!.offset).toEqual([0, 0, 0]);
+        expect(est.magnetometer!.strength).toBeCloseTo(65, -1);
+        expect(est.release!.kind).toBe('flat');
+        const t = truth({});
+        expect(Math.abs(est.path!.releaseSpeed - t.speed) / t.speed).toBeLessThan(0.03);
+    });
+
     it('gives neither for a log without a throw', () => {
         const { est } = run({ spinRps: 0 });
         expect(est.path).toBeNull();

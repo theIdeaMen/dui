@@ -14,7 +14,9 @@
     const summary = $derived(loaded.summary);
     const base = $derived(loaded.name.replace(/\.(ddl|csv)$/i, ''));
     const motion = $derived(analyzeMotion(summary));
-    const flight = $derived(motion ? estimateFlight(summary, motion) : null);
+    const flight = $derived(
+        motion ? estimateFlight(summary, motion, { magnCalibrated: !!loaded.calibration?.magn }) : null,
+    );
     const stillStart = $derived(findStillStart(summary));
     /** Playback position, shared by the spin and flight views. */
     let t = $state(0);

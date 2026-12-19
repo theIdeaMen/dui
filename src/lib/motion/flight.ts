@@ -141,10 +141,16 @@ export interface FlightOptions {
     releaseHeightM?: number;
     /** Which way the board faces in the disc (geometry.ts); synthetic throws are built board up. */
     zUp?: 1 | -1;
+    /**
+     * The magnetometer is already corrected by the board's calibration file
+     * (hard and soft iron): if the log doesn't turn the disc enough to fit its
+     * offset, take it as zero.
+     */
+    magnCalibrated?: boolean;
 }
 
 export function estimateFlight(summary: LogSummary, motion: Motion, opts: FlightOptions = {}): TiltAndPath {
-    const { releaseHeightM = 1, zUp = Z_UP } = opts;
+    const { releaseHeightM = 1, zUp = Z_UP, magnCalibrated = false } = opts;
     const { time, rest, flight } = motion;
     const centre = toOneG(motion.centre, rest);
     const n = time.length;
@@ -169,12 +175,13 @@ export function estimateFlight(summary: LogSummary, motion: Motion, opts: Flight
     out.hold = hold;
 
     const magn = summary.sensors.find(s => s.name === 'magn');
-    let cal = magn ? calibrateMagnetometer(magn) : null;
+    let cal = magn ? (calibrateMagnetometer(magn) ?? (magnCalibrated ? calibratedField(magn) : null)) : null;
     if (!magn) notes.push('There is no magnetometer in this log, so the tilt in flight can’t be measured.');
     else if (!cal)
         notes.push(
             'The magnetometer can’t be calibrated from this log: turn the disc over in your hand before or ' +
-                'after the throw so it sees Earth’s field from all sides. Without it the tilt in flight isn’t measured.',
+                'after the throw so it sees Earth’s field from all sides, or open the disc’s calibration file. Without it ' +
+                'the tilt in flight isn’t measured.',
         );
     if (cal && flight && motion.direction === 0) {
         notes.push('The direction of spin isn’t known, so the magnetometer can’t follow the disc in flight.');
@@ -627,6 +634,22 @@ export function precession(motion: Motion): { x: number[]; y: number[] } {
         out.y[i] = -W[0] * Math.sin(psi) + W[1] * Math.cos(psi);
     }
     return out;
+}
+
+/**
+ * For a magnetometer already corrected by the calibration file: no offset,
+ * and the field strength as this log sees it (the file's field_uT is from
+ * where the calibration was recorded, and can be a few µT off).
+ */
+function calibratedField(m: SensorSeries): MagnetometerCalibration | null {
+    const mags: number[] = [];
+    for (let i = 0; i < m.time.length; i++) {
+        const v = Math.hypot(m.x[i], m.y[i], m.z[i]);
+        if (Number.isFinite(v)) mags.push(v);
+    }
+    if (mags.length < 50) return null;
+    mags.sort((p, q) => p - q);
+    return { offset: [0, 0, 0], strength: mags[mags.length >> 1], dipDeg: null };
 }
 
 /**
