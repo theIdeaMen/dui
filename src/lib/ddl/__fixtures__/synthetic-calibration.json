@@ -1,0 +1,116 @@
+{
+  "version": 1,
+  "logs": [
+    "synthetic-calibration.ddl"
+  ],
+  "gravity": 9.80665,
+  "units": {
+    "accel": "m/s^2",
+    "magn": "uT"
+  },
+  "accel_alpha": {
+    "model": "bias+scale",
+    "bias": [
+      0.120739,
+      -0.311325,
+      0.452615
+    ],
+    "scale": [
+      1.019589,
+      0.969968,
+      0.950115
+    ],
+    "rms_error_before": 0.4313,
+    "rms_error_after": 0.0041
+  },
+  "accel_beta": {
+    "model": "bias+scale",
+    "bias": [
+      -0.200566,
+      0.047944,
+      0.302215
+    ],
+    "scale": [
+      0.989908,
+      1.029847,
+      1.009829
+    ],
+    "rms_error_before": 0.2493,
+    "rms_error_after": 0.0044
+  },
+  "beta_to_alpha": {
+    "matrix": [
+      [
+        -0.00089,
+        -0.999499,
+        -0.03165
+      ],
+      [
+        0.999114,
+        0.000442,
+        -0.042083
+      ],
+      [
+        0.042076,
+        -0.031659,
+        0.998613
+      ]
+    ],
+    "axes": "x=-y, y=x, z=z",
+    "off_axis_deg": 3.02,
+    "rms_deg": 0.044
+  },
+  "magn": {
+    "model": "ellipsoid",
+    "offset": [
+      12.001,
+      -7.4998,
+      29.9997
+    ],
+    "matrix": [
+      [
+        0.931177,
+        -0.030074,
+        0.019008
+      ],
+      [
+        -0.030074,
+        1.070054,
+        -0.011269
+      ],
+      [
+        0.019008,
+        -0.011269,
+        1.005009
+      ]
+    ],
+    "field_uT": 50.232,
+    "direction_spread": 0.667,
+    "samples": 5700,
+    "spread_before": 0.2991,
+    "spread_after": 0.0031,
+    "inclination_deg": 65.0,
+    "inclination_rms_deg": 0.025
+  },
+  "magn_to_alpha": {
+    "matrix": [
+      [
+        1.0,
+        -0.000268,
+        9.6e-05
+      ],
+      [
+        -0.000268,
+        -1.0,
+        0.00026
+      ],
+      [
+        9.6e-05,
+        -0.00026,
+        -1.0
+      ]
+    ],
+    "axes": "x=x, y=-y, z=-z",
+    "off_axis_deg": 0.02
+  }
+}

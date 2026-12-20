@@ -70,7 +70,9 @@ missing.
   0.35 and 0.3) on the logged samples. The flight estimate sets its
   orientation from the last such hold before the throw. Keep the thresholds
   in step with `still_update()` in `src/main.c`.
-- `tools/ddl_calibrate.py` writes a per-board calibration JSON (version 1).
+- `tools/ddl_calibrate.py` writes a per-board calibration JSON (version 1);
+  `src/lib/ddl/calibrate.ts` is a port of it, checked against its output for
+  the synthetic log in `tools/test_ddl_calibrate.py`.
   DUI applies it like `ddl_decode.py --calibration`, and also applies
   `beta_to_alpha` and `magn_to_alpha`, because its motion code takes all
   three sensors to share the board's axes. CSV export stays raw.
@@ -91,6 +93,23 @@ missing.
   refuses any image whose header load address is not `0x14000`, by the same
   rule as `sysbuild/mcuboot_hooks/`. That is how it refuses the network core
   image.
+
+## Still missing
+
+1. **The calibration over Bluetooth.** DUI's Calibrate page fits a board's
+   calibration (a port of `tools/ddl_calibrate.py`) and, from Chrome or Edge
+   on a computer, writes it to the disc's USB drive as `CALIB.TXT` (JSON,
+   next to `PAIRING.TXT`; an 8.3 name because the firmware's FAT has no long
+   names). Phones can't write to the drive. If `src/log_download.c` let SMP
+   clients read `/NAND:/CALIB.TXT` and also upload that one path (a few KB,
+   refused with rc 10 while logging, like the logs), DUI could save it over
+   Bluetooth and fetch it with each log, so every phone and computer would
+   use the disc's own calibration. Everything else stays rc 11.
+2. **The drive while plugged in.** A file the computer writes to the drive
+   while the firmware has the same FAT mounted could be lost if the firmware
+   writes from a stale view of it (for example `PAIRING.TXT` at boot, or a
+   log). Worth checking that the firmware doesn't write to FAT while USB is
+   connected, or remounts after.
 
 ## Done in the firmware
 

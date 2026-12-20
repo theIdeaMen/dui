@@ -1,5 +1,18 @@
 <script lang="ts">
+    import { driveSupported, isCancel, loadCalibrationFromDrive } from '../lib/disc-drive';
     import { app, clearCalibration, setCalibration, showCsv, showLog } from '../lib/state.svelte';
+
+    const drive = driveSupported();
+
+    async function loadFromDisc() {
+        try {
+            const found = await loadCalibrationFromDrive();
+            if (found) setCalibration(found.name, found.text);
+            else app.error = 'The disc’s drive has no calibration yet: make one on the Calibrate page.';
+        } catch (err) {
+            if (!isCancel(err)) app.error = (err as Error).message;
+        }
+    }
 
     let dragging = $state(false);
     let input: HTMLInputElement;
@@ -8,7 +21,7 @@
     async function open(list: FileList | null | undefined) {
         let files = [...(list ?? [])];
         // A calibration from ddl_calibrate.py, alone or with a log.
-        const json = files.find(f => /\.json$/i.test(f.name));
+        const json = files.find(f => /\.json$|^calib\.txt$/i.test(f.name));
         if (json) setCalibration(json.name, await json.text());
         files = files.filter(f => f !== json);
         if (!files.length) return;
@@ -64,15 +77,17 @@
                 )}){/if}. It’s kept for later visits.
             <button class="small" onclick={clearCalibration}>Stop using it</button>
         {:else}
-            For more accurate tilt and paths, open your disc’s calibration file too (the <code>.json</code> from
-            <code>ddl_calibrate.py</code>). DUI keeps it for later logs.
+            For more accurate tilt and paths, calibrate your disc on the Calibrate page, or open its calibration
+            file (<code>CALIB.TXT</code> from its USB drive, or the <code>.json</code> from <code>ddl_calibrate.py</code>).
+            DUI keeps it for later logs.
         {/if}
+        {#if drive}<button class="small" onclick={loadFromDisc}>Load from the disc (USB)</button>{/if}
     </p>
     <!-- A plain file input works in every browser, on phones and inside Capacitor. -->
     <input
         bind:this={input}
         type="file"
-        accept=".ddl,.csv,.json,application/octet-stream,text/csv,application/json"
+        accept=".ddl,.csv,.json,.txt,application/octet-stream,text/csv,application/json,text/plain"
         multiple
         hidden
         onchange={e => {

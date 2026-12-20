@@ -1,4 +1,5 @@
 <script lang="ts">
+    import CalibratePanel from './components/CalibratePanel.svelte';
     import DevicePanel from './components/DevicePanel.svelte';
     import FileOpener from './components/FileOpener.svelte';
     import FirmwarePanel from './components/FirmwarePanel.svelte';
@@ -7,7 +8,7 @@
     import { saveFile } from './lib/save';
     import { app } from './lib/state.svelte';
 
-    let page = $state<'throws' | 'firmware'>('throws');
+    let page = $state<'throws' | 'calibrate' | 'firmware'>('throws');
 </script>
 
 <header>
@@ -16,6 +17,8 @@
         <nav aria-label="Sections">
             <button class:selected={page === 'throws'} aria-current={page === 'throws' ? 'page' : undefined}
                 onclick={() => (page = 'throws')}>Throws</button>
+            <button class:selected={page === 'calibrate'} aria-current={page === 'calibrate' ? 'page' : undefined}
+                onclick={() => (page = 'calibrate')}>Calibrate</button>
             <button class:selected={page === 'firmware'} aria-current={page === 'firmware' ? 'page' : undefined}
                 onclick={() => (page = 'firmware')}>Firmware{disc.busy === 'firmware' ? ' …' : ''}</button>
         </nav>
@@ -49,6 +52,10 @@
         {#if app.current}
             <LogView loaded={app.current} />
         {/if}
+    </div>
+
+    <div class="page" hidden={page !== 'calibrate'}>
+        <CalibratePanel />
     </div>
 
     <div class="page" hidden={page !== 'firmware'}>
