@@ -2,7 +2,8 @@
 
 Written against the DataDisc firmware on `main` as of commit `06c6174`
 (nRF Connect SDK v3.4.3, Zephyr 4.4), which keeps the LED solid until a log
-has a still start. Its README is the source of truth for
+has a still start, and so shows when a log has one. Griffin checked this page
+against that commit on 2026-12-20. Its README is the source of truth for
 how the disc behaves; this page lists what DUI relies on and what is still
 missing.
 
@@ -57,20 +58,34 @@ missing.
   echo), y = echo amplitude, z = raw time of flight, about every 50 ms. DUI
   charts the distance as the disc reports it; the firmware's bench fit
   (true ≈ 1.032 × reading − 67 mm) is not applied.
-- Timestamps in microseconds or, on some builds, 32768 Hz ticks. DUI tells
-  them apart from the accelerometers and magnetometer only; the rangefinder
-  is too slow to tell.
+- Timestamps in microseconds of uptime (uint32, wrapping after about 71
+  minutes). Some older builds wrote 32768 Hz ticks; current firmware always
+  writes microseconds. DUI tells them apart from the accelerometers and
+  magnetometer only; the rangefinder is too slow to tell.
 - A log ends after 9 s of stillness (`CONFIG_DATADISC_IDLE_TIMEOUT_MS`), so a
   log usually ends with the disc lying still: DUI's spin and flight analysis
-  use that still stretch.
-- The still start: after a double tap the LED stays solid until both
-  accelerometers have been held steady for 1 s. The log has no marker for it,
+  use that still stretch. The accelerometer chip's own detector stays on as a
+  backup and ends a log after 20.5 s or more of stillness if the firmware's
+  check ever fails.
+- A log usually begins with a still start: after a double tap the LED stays
+  solid until both accelerometers have been held steady for 1 s
+  (`CONFIG_DATADISC_START_STILL_MS`), then shows the logging pattern. The
+  firmware does not mark it in the file,
   so `src/lib/motion/still-start.ts` runs the firmware's rule (0.5 s windows,
   steady at ≤ 1.2 m/s² per axis and ≤ 0.4 m/s² between window means; still at
-  0.35 and 0.3) on the logged samples. The flight estimate sets its
-  orientation from the last such hold before the throw. Keep the thresholds
+  0.35 and 0.3; both accelerometers, 1 s in all) on the logged samples. The
+  flight estimate sets its orientation from the last steady stretch before
+  the throw, not the first after the tap. Keep the thresholds
   in step with `still_update()` in `src/main.c`.
-- `tools/ddl_calibrate.py` writes a per-board calibration JSON (version 1);
+- `tools/ddl_calibrate.py` writes a per-board calibration JSON (version 1):
+  accelerometer bias and scale, magnetometer offset and matrix, and rotations
+  into accel alpha's axes. A throw log can't fit these: accelerometer scale
+  errors (up to 3% on the test board) need gravity both ways along every
+  axis, the magnetometer's correction needs turning through every direction,
+  and a throw spins about roughly one axis. So DUI applies the file before
+  any attitude or spin analysis. DUI keeps one calibration at a time, so
+  switching discs means loading that disc's file (from its drive, see below).
+  `tools/ddl_calibrate.py`'s output can be loaded as is;
   `src/lib/ddl/calibrate.ts` is a port of it, checked against its output for
   the synthetic log in `tools/test_ddl_calibrate.py`.
   DUI applies it like `ddl_decode.py --calibration`, and also applies
@@ -83,9 +98,11 @@ missing.
   seconds after each reset; staying there when there is no app
   (`CONFIG_BOOT_USB_DFU_NO_APPLICATION`); restarting after a download
   (`CONFIG_USB_DFU_REBOOT`); the image going to alternate setting 1.
-- A USB serial number on the updater. Chrome only remembers the user's
-  permission for a device with a serial number. Without one, DUI would lose the
-  updater when it switches to DFU mode. Check this on a real disc.
+- A USB serial number on the updater: the nRF5340's unique device ID (16 hex
+  digits, e.g. `ABD70D0C3B670C56`), the same in runtime and DFU mode, so
+  Chrome keeps the user's permission across the switch. Confirmed on a disc
+  (Windows lists it as `USB\VID_2FE3&PID_0101\ABD70D0C3B670C56`); it is not
+  Zephyr's placeholder `0123456789ABCDEF`, so it differs between discs.
 
 **Both**
 
