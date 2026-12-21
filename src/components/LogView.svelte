@@ -4,6 +4,8 @@
     import type { LoadedLog } from '../lib/state.svelte';
     import { estimateFlight } from '../lib/motion/flight';
     import { analyzeMotion } from '../lib/motion/spin';
+    import { findStillStart } from '../lib/motion/still-start';
+    import { checkCalibration } from '../lib/motion/calibration-check';
     import Chart from './Chart.svelte';
     import FlightView from './FlightView.svelte';
     import SpinView from './SpinView.svelte';
@@ -13,7 +15,16 @@
     const summary = $derived(loaded.summary);
     const base = $derived(loaded.name.replace(/\.(ddl|csv)$/i, ''));
     const motion = $derived(analyzeMotion(summary));
-    const flight = $derived(motion ? estimateFlight(summary, motion) : null);
+    const calFit = $derived(loaded.calibration ? checkCalibration(summary) : null);
+    const flight = $derived(
+        motion
+            ? estimateFlight(summary, motion, {
+                  // Only trust the file's magnetometer correction where it fits this log.
+                  magnCalibrated: !!loaded.calibration?.magn && (calFit?.magnSpread ?? 0) <= 0.12,
+              })
+            : null,
+    );
+    const stillStart = $derived(findStillStart(summary));
     /** Playback position, shared by the spin and flight views. */
     let t = $state(0);
     const G = 9.80665;
@@ -58,6 +69,18 @@
         <div><dt>Ended cleanly</dt><dd>
                 {#if loaded.source === 'csv'}Not known (CSV){:else}{summary.complete ? 'Yes' : 'No, the log was cut off'}{/if}
             </dd></div>
+        {#if stillStart}
+            <div title="Held steady for 1 s: when the disc's LED stops being solid">
+                <dt>Still start</dt>
+                <dd>{stillStart.reachedS === null ? 'None' : `at ${stillStart.reachedS.toFixed(1)} s`}</dd>
+            </div>
+            {#if stillStart.endRest}
+                <div title="Lying still until the log ended">
+                    <dt>Rest at the end</dt>
+                    <dd>{(stillStart.endRest.endS - stillStart.endRest.startS).toFixed(1)} s</dd>
+                </div>
+            {/if}
+        {/if}
     </dl>
 
     {#if loaded.log.trailingBytes > 0}
@@ -71,6 +94,19 @@
             This log has no end marker, so it was cut off (for example, the disc lost power). Up to about a second at
             the end may be missing.
         </p>
+    {/if}
+
+    {#if loaded.calibration && calFit?.problems.length}
+        <div class="damage" role="status">
+            <p>
+                {loaded.calibration.name} doesn’t seem to fit this log. It may be from another board, or the board
+                has changed since it was calibrated:
+            </p>
+            <ul>
+                {#each calFit.problems as p}<li>{p}</li>{/each}
+            </ul>
+            <p>Record a new calibration log, or stop using this file.</p>
+        </div>
     {/if}
 
     {#if summary.warnings.length}
@@ -187,5 +223,9 @@
         border-radius: var(--radius);
         background: var(--warning-bg);
         color: var(--warning);
+    }
+    div.damage p,
+    div.damage ul {
+        margin: 0.25rem 0;
     }
 </style>

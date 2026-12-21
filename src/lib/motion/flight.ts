@@ -19,6 +19,14 @@
  * turns the disc and its velocity together, so bank and nose are still
  * fairly well measured.
  *
+ * The hold before the throw. Since firmware 06c6174 the disc asks for a
+ * still start: held steady for 1 s (still-start.ts) before the LED stops
+ * being solid. Averaged over that hold, gravity gives the tilt to about 0.1°
+ * and the field gives the heading to about 0.03°, far better than any single
+ * moment. The orientation is set afresh from the last such hold before the
+ * throw (not the first: the thrower may walk around in between), and carried
+ * from there through the reach-back and the throw.
+ *
  * Path. The acceleration at the centre, turned into world axes with that
  * orientation and with gravity taken off, is integrated twice from the last
  * still moment before release (when the speed is known to be zero).
@@ -31,6 +39,7 @@
 import type { LogSummary, SensorSeries } from '../ddl/analysis';
 import { ACCEL_SEPARATION_M, BASELINE, G, Z_UP } from './geometry';
 import { GRID_HZ, type Motion, smooth } from './spin';
+import { type Stretch, findStillStart, lastHoldBefore } from './still-start';
 
 export type Vec3 = [number, number, number];
 /** Unit quaternion [w, x, y, z], turning body axes into world axes. */
@@ -117,6 +126,13 @@ export interface TiltAndPath {
     release: ReleaseTilt | null;
     path: FlightPath | null;
     magnetometer: MagnetometerCalibration | null;
+    /**
+     * The last 1 s steady hold before the throw, which sets the orientation
+     * (null if there is none, or no throw). See still-start.ts.
+     */
+    hold: Stretch | null;
+    /** When the firmware's LED would have stopped being solid; null if never. */
+    stillStartS: number | null;
     notes: string[];
 }
 
@@ -125,10 +141,16 @@ export interface FlightOptions {
     releaseHeightM?: number;
     /** Which way the board faces in the disc (geometry.ts); synthetic throws are built board up. */
     zUp?: 1 | -1;
+    /**
+     * The magnetometer is already corrected by the board's calibration file
+     * (hard and soft iron): if the log doesn't turn the disc enough to fit its
+     * offset, take it as zero.
+     */
+    magnCalibrated?: boolean;
 }
 
 export function estimateFlight(summary: LogSummary, motion: Motion, opts: FlightOptions = {}): TiltAndPath {
-    const { releaseHeightM = 1, zUp = Z_UP } = opts;
+    const { releaseHeightM = 1, zUp = Z_UP, magnCalibrated = false } = opts;
     const { time, rest, flight } = motion;
     const centre = toOneG(motion.centre, rest);
     const n = time.length;
@@ -143,16 +165,25 @@ export function estimateFlight(summary: LogSummary, motion: Motion, opts: Flight
         release: null,
         path: null,
         magnetometer: null,
+        hold: null,
+        stillStartS: null,
         notes,
     };
+    const stillStart = findStillStart(summary);
+    out.stillStartS = stillStart?.reachedS ?? null;
+    const hold = stillStart && flight ? lastHoldBefore(stillStart, flight.releaseS) : null;
+    out.hold = hold;
 
     const magn = summary.sensors.find(s => s.name === 'magn');
-    let cal = magn ? calibrateMagnetometer(magn) : null;
+    // Fit from the log when it can: a calibration file from another day may
+    // not fit this log (calibration-check.ts says so).
+    let cal = magn ? (calibrateMagnetometer(magn) ?? (magnCalibrated ? calibratedField(magn) : null)) : null;
     if (!magn) notes.push('There is no magnetometer in this log, so the tilt in flight can’t be measured.');
     else if (!cal)
         notes.push(
             'The magnetometer can’t be calibrated from this log: turn the disc over in your hand before or ' +
-                'after the throw so it sees Earth’s field from all sides. Without it the tilt in flight isn’t measured.',
+                'after the throw so it sees Earth’s field from all sides, or open the disc’s calibration file. Without it ' +
+                'the tilt in flight isn’t measured.',
         );
     if (cal && flight && motion.direction === 0) {
         notes.push('The direction of spin isn’t known, so the magnetometer can’t follow the disc in flight.');
@@ -188,6 +219,11 @@ export function estimateFlight(summary: LogSummary, motion: Motion, opts: Flight
     out.tiltFrom = cal ? 'magnetometer' : 'rest';
     out.magnetometer = cal;
 
+    // Indexes of the hold before the throw: the orientation is set from it at its end.
+    const toIndex = (t: number) => Math.round((t - time[0]) * GRID_HZ);
+    const iHoldEnd = hold ? Math.min(n - 1, toIndex(hold.endS)) : -1;
+    const iHoldStart = hold ? Math.max(0, toIndex(hold.startS)) : -1;
+
     const inFlight = (i: number) => !!flight && time[i] >= flight.releaseS && time[i] <= flight.landingS + 0.1;
     const turning = precession(motion);
     // Acceleration at the centre in world axes, gravity removed.
@@ -196,6 +232,14 @@ export function estimateFlight(summary: LogSummary, motion: Motion, opts: Flight
     let lastMagT = -Infinity;
 
     for (let i = iInit; i < n; i++) {
+        if (i === iHoldEnd && cal && magn) {
+            const a = holdAttitude(centre, magn, cal, time[iHoldStart], time[iHoldEnd], iHoldStart, iHoldEnd);
+            if (a) {
+                q = a.q;
+                field = a.field;
+                cal.dipDeg = a.dipDeg;
+            }
+        }
         const fb: Vec3 = [centre.x[i], centre.y[i], centre.z[i]];
         const fOk = fb.every(Number.isFinite);
         const wz = Number.isFinite(motion.rps[i]) ? 2 * Math.PI * motion.rps[i] : 0;
@@ -435,6 +479,51 @@ export function estimateFlight(summary: LogSummary, motion: Motion, opts: Flight
 }
 
 /**
+ * The orientation from a hold: "up" from the centre's acceleration and the
+ * field from the magnetometer, each averaged over it. World axes as at the
+ * start (x along the field's level part), so it continues the same frame.
+ */
+function holdAttitude(
+    centre: Motion['centre'],
+    magn: SensorSeries,
+    cal: MagnetometerCalibration,
+    t0: number,
+    t1: number,
+    i0: number,
+    i1: number,
+): { q: Quat; field: Vec3; dipDeg: number } | null {
+    const a: Vec3 = [0, 0, 0];
+    let na = 0;
+    for (let i = i0; i <= i1; i++) {
+        const v: Vec3 = [centre.x[i], centre.y[i], centre.z[i]];
+        if (!v.every(Number.isFinite)) continue;
+        for (let k = 0; k < 3; k++) a[k] += v[k];
+        na++;
+    }
+    const b: Vec3 = [0, 0, 0];
+    let nb = 0;
+    for (let k = 0; k < magn.time.length; k++) {
+        if (magn.time[k] < t0 || magn.time[k] > t1) continue;
+        const v = sub([magn.x[k], magn.y[k], magn.z[k]], cal.offset);
+        if (!v.every(Number.isFinite)) continue;
+        for (let j = 0; j < 3; j++) b[j] += v[j];
+        nb++;
+    }
+    if (na < 10 || nb < 10) return null;
+    const up = norm(a);
+    const bm = scale(b, 1 / nb);
+    const h = sub(bm, scale(up, dot(bm, up)));
+    if (Math.hypot(...h) < 1e-6 * cal.strength) return null;
+    const north = norm(h);
+    const field: Vec3 = [Math.hypot(...h), 0, dot(bm, up)];
+    return {
+        q: fromAxes(north, cross(up, north), up),
+        field,
+        dipDeg: (Math.atan2(-field[2], field[0]) * 180) / Math.PI,
+    };
+}
+
+/**
  * The centre's acceleration scaled to read 1 g while still. spin.ts only
  * matches the two accelerometers; their common gain is left to here. Each
  * reads gravity with an offset along z, so the scale is taken from the last
@@ -547,6 +636,22 @@ export function precession(motion: Motion): { x: number[]; y: number[] } {
         out.y[i] = -W[0] * Math.sin(psi) + W[1] * Math.cos(psi);
     }
     return out;
+}
+
+/**
+ * For a magnetometer already corrected by the calibration file: no offset,
+ * and the field strength as this log sees it (the file's field_uT is from
+ * where the calibration was recorded, and can be a few µT off).
+ */
+function calibratedField(m: SensorSeries): MagnetometerCalibration | null {
+    const mags: number[] = [];
+    for (let i = 0; i < m.time.length; i++) {
+        const v = Math.hypot(m.x[i], m.y[i], m.z[i]);
+        if (Number.isFinite(v)) mags.push(v);
+    }
+    if (mags.length < 50) return null;
+    mags.sort((p, q) => p - q);
+    return { offset: [0, 0, 0], strength: mags[mags.length >> 1], dipDeg: null };
 }
 
 /**

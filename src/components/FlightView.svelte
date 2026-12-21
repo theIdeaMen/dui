@@ -186,6 +186,19 @@
         angle, a turn about Earth’s field during the reach-back, isn’t measured: it is chosen so the disc lands
         about 1 m below where it left the hand, as level as possible at release.
     </p>
+    {#if flight.hold}
+        <p class="muted small">
+            Tilt and heading are set from the steady hold at {flight.hold.startS.toFixed(1)}–{flight.hold.endS.toFixed(1)} s{#if motion.flight},
+                {(motion.flight.releaseS - flight.hold.endS).toFixed(2)} s before release{/if}, and carried from there
+            through the reach-back. The shorter that gap, the better.
+        </p>
+    {:else if motion.flight && flight.magnetometer}
+        <p class="muted small">
+            The disc isn’t held steady for 1 s before this throw, so its tilt and heading at the throw are carried
+            from earlier and are less certain. On firmware that keeps the LED solid after the double tap, wait for it
+            to start flashing before you throw.
+        </p>
+    {/if}
     {#each flight.notes as note}<p class="muted small">{note}</p>{/each}
 </section>
 
