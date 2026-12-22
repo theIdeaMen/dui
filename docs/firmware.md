@@ -1,6 +1,6 @@
 # What DUI needs from the DataDisc firmware
 
-Written against the DataDisc firmware on `main` as of commit `06c6174`
+Written against the DataDisc firmware on `main` as of commit `77003a1`
 (nRF Connect SDK v3.4.3, Zephyr 4.4), which keeps the LED solid until a log
 has a still start, and so shows when a log has one. Griffin checked this page
 against that commit on 2026-12-20. Its README is the source of truth for

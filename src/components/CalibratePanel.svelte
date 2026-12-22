@@ -86,6 +86,12 @@
 
     <h3>1. Record a calibration log</h3>
     <ol class="steps">
+        <li>
+            Make room first. The disc holds 4 MB of logs and keeps the previous log as <code>oldest.ddl</code>;
+            a calibration takes about 3 MB (2 minutes), and if the drive fills, the log stops early. Plug the disc
+            in by USB, copy off any logs you want to keep, and delete <code>latest.ddl</code> and
+            <code>oldest.ddl</code>.
+        </li>
         <li>Double-tap the disc to start a log.</li>
         <li>
             Hold it still for 3–5 s in each of at least 7 orientations, moving it between holds: face up, face down,
@@ -99,6 +105,10 @@
         </li>
         <li>Put it down and let the log end by itself (about 9 s).</li>
     </ol>
+    <p class="muted small">
+        Afterwards, delete <code>latest.ddl</code> from the drive once you have the calibration. Otherwise it becomes
+        <code>oldest.ddl</code> and leaves the next log only about 1 MB (about 40 s).
+    </p>
 
     <h3>2. Get the log</h3>
     <div class="actions">
@@ -110,6 +120,10 @@
     {#if !disc.connection}
         <p class="muted small">Or connect to the disc on the Throws page to download it over Bluetooth.</p>
     {/if}
+    <p class="muted small">
+        A calibration log is large: over Bluetooth it takes several minutes. With the disc plugged in by USB,
+        opening <code>latest.ddl</code> from its drive is much faster.
+    </p>
     <input bind:this={input} type="file" accept=".ddl,application/octet-stream" hidden
         onchange={e => {
             void openFile(e.currentTarget.files);
